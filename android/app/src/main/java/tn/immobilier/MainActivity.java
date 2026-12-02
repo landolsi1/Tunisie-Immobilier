@@ -26,6 +26,7 @@ import org.json.JSONObject;
 import java.io.InputStream;
 import java.math.BigDecimal;
 import java.text.NumberFormat;
+import java.util.UUID;
 import java.util.ArrayList;
 import java.util.LinkedHashSet;
 import java.util.Locale;
@@ -94,7 +95,7 @@ public final class MainActivity extends Activity {
                 communes.add(items.optJSONObject(i));
             }
             showSearch();
-            loadResults("", "", null, null);
+            loadResults("", "", null, null, null);
         });
     }
 
@@ -113,7 +114,7 @@ public final class MainActivity extends Activity {
             String category = position == 0 ? "" : CATEGORIES[position - 1];
             int selection = locality.getSelectedItemPosition();
             String commune = selection == 0 ? "" : communes.get(selection - 1).optString("id");
-            loadResults(category, commune, null, null);
+            loadResults(category, commune, null, null, UUID.randomUUID().toString().replace("-", ""));
         });
         if (communes.isEmpty()) {
             search.setText("Charger les communes");
@@ -126,9 +127,10 @@ public final class MainActivity extends Activity {
         content.addView(results);
     }
 
-    private void loadResults(String category, String commune, String cursor, Button more) {
+    private void loadResults(String category, String commune, String cursor, Button more, String searchId) {
         LinearLayout results = content.findViewWithTag("results");
         Uri.Builder query = new Uri.Builder().appendQueryParameter("limit", "20");
+        if (searchId != null) query.appendQueryParameter("searchId", searchId);
         if (!category.isEmpty()) query.appendQueryParameter("category", category);
         if (!commune.isEmpty()) query.appendQueryParameter("communeId", commune);
         if (cursor != null) query.appendQueryParameter("cursor", cursor);
@@ -149,7 +151,7 @@ public final class MainActivity extends Activity {
                 Button listing = new Button(this);
                 listing.setAllCaps(false);
                 listing.setText(item.optString("title") + "\n" + subtitle);
-                listing.setOnClickListener(view -> loadDetail(item.optString("id")));
+                listing.setOnClickListener(view -> loadDetail(item.optString("id"), searchId));
                 results.addView(listing);
             }
             if (!body.isNull("nextCursor")) {
@@ -157,16 +159,17 @@ public final class MainActivity extends Activity {
                 if (!next.isEmpty()) {
                     Button nextPage = new Button(this);
                     nextPage.setText("Plus de résultats");
-                    nextPage.setOnClickListener(view -> loadResults(category, commune, next, nextPage));
+                    nextPage.setOnClickListener(view -> loadResults(category, commune, next, nextPage, searchId));
                     results.addView(nextPage);
                 }
             }
         });
     }
 
-    private void loadDetail(String id) {
+    private void loadDetail(String id, String searchId) {
+        String query = searchId == null ? "" : new Uri.Builder().appendQueryParameter("searchId", searchId).build().toString();
         int position = scroll.getScrollY();
-        run(() -> api.call("GET", "/listings/" + Uri.encode(id), null, null).body, item -> {
+        run(() -> api.call("GET", "/listings/" + Uri.encode(id) + query, null, null).body, item -> {
             screen(item.optString("title"));
             button("Retour aux résultats", () -> {
                 content = searchPage;

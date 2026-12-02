@@ -38,6 +38,7 @@ struct SearchView: View {
     @State private var communes: [Commune] = []
     @State private var listings: [Listing] = []
     @State private var nextCursor: String?
+    @State private var searchId: String?
     @State private var busy = false
     @State private var loaded = false
     @State private var error: String?
@@ -57,7 +58,7 @@ struct SearchView: View {
                         Text(item.name).tag(Optional(item.id))
                     }
                 }
-                Button("Rechercher") { Task { await load(reset: true) } }
+                Button("Rechercher") { Task { await load(reset: true, explicit: true) } }
             }
             .disabled(busy)
 
@@ -70,7 +71,7 @@ struct SearchView: View {
                 }
                 ForEach(listings) { listing in
                     NavigationLink {
-                        ListingView(id: listing.id)
+                        ListingView(id: listing.id, searchId: searchId)
                     } label: {
                         VStack(alignment: .leading, spacing: 5) {
                             Text(listing.title).font(.headline)
@@ -96,16 +97,20 @@ struct SearchView: View {
         .onChange(of: commune) { _, _ in nextCursor = nil }
     }
 
-    private func load(reset: Bool) async {
+    private func load(reset: Bool, explicit: Bool = false) async {
         guard !busy else { return }
         busy = true
         error = nil
         defer { busy = false }
+        let measuredId = reset
+            ? (explicit ? UUID().uuidString.lowercased().replacingOccurrences(of: "-", with: "") : nil)
+            : searchId
         do {
             if communes.isEmpty { communes = try await loadCommunes(api: api) }
-            let page = try await api.listings(category: category, commune: commune, cursor: reset ? nil : nextCursor)
+            let page = try await api.listings(category: category, commune: commune, cursor: reset ? nil : nextCursor, searchId: measuredId)
             listings = reset ? page.items : listings + page.items
             nextCursor = page.nextCursor
+            searchId = measuredId
             loaded = true
         } catch {
             if reset {
@@ -119,6 +124,7 @@ struct SearchView: View {
 
 struct ListingView: View {
     let id: String
+    let searchId: String?
     @State private var listing: Listing?
     @State private var error: String?
     @State private var busy = false
@@ -208,7 +214,7 @@ struct ListingView: View {
         error = nil
         defer { busy = false }
         do {
-            listing = try await API().listing(id: id)
+            listing = try await API().listing(id: id, searchId: searchId)
         } catch {
             self.error = error.localizedDescription
         }

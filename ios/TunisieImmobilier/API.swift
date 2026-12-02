@@ -140,14 +140,14 @@ struct API {
         try await request("communes", query: [item("cursor", cursor)]).value
     }
 
-    func listings(category: Category?, commune: String?, cursor: String? = nil) async throws -> Page<Listing> {
+    func listings(category: Category?, commune: String?, cursor: String? = nil, searchId: String? = nil) async throws -> Page<Listing> {
         try await request("listings", query: [
-            item("category", category?.rawValue), item("communeId", commune), item("cursor", cursor)
+            item("category", category?.rawValue), item("communeId", commune), item("cursor", cursor), item("searchId", searchId)
         ]).value
     }
 
-    func listing(id: String) async throws -> Listing {
-        try await request("listings/\(id)").value
+    func listing(id: String, searchId: String?) async throws -> Listing {
+        try await request("listings/\(id)", query: [item("searchId", searchId)]).value
     }
 
     func publicPhotoURL(path: String) -> URL? {

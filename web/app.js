@@ -439,7 +439,7 @@ async function moderation() {
           <div><dt>Recherches abouties</dt><dd>${data.search.searches}</dd></div>
           <div><dt>Sans résultat</dt><dd>${conversion({completed:data.search.withoutResults,eligible:data.search.searches})}</dd></div>
           <div><dt>Avec une fiche ouverte sous 30 min</dt><dd>${conversion({completed:data.search.withDetail,eligible:data.search.searches})}</dd></div>
-        </dl><p class="muted">Recherches lancées depuis le formulaire web.</p>`;
+        </dl><p class="muted">Recherches lancées depuis le formulaire web ou le bouton Rechercher sur Android et iOS.</p>`;
     } catch (error) {
       if (scope === screen && latest === metricsRequest) metrics.textContent = feedback(error);
     }
