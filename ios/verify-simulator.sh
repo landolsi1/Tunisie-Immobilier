@@ -2,16 +2,23 @@
 set -euo pipefail
 
 cd "$(dirname "$0")"
+sdk_version=$(xcrun --sdk iphonesimulator --show-sdk-version)
 device=$(xcrun simctl list devices available -j | python3 -c '
 import json, sys
 devices = json.load(sys.stdin)["devices"]
-for runtime in reversed(sorted(devices)):
+prefix = "com.apple.CoreSimulator.SimRuntime.iOS-" + sys.argv[1].split(".")[0] + "-"
+runtimes = sorted(
+    (runtime for runtime in devices if runtime.startswith(prefix)),
+    key=lambda runtime: tuple(map(int, runtime.removeprefix(prefix).split("-"))),
+    reverse=True,
+)
+for runtime in runtimes:
     for device in devices[runtime]:
-        if "-iOS-" in runtime and device["name"].startswith("iPhone"):
+        if device["name"].startswith("iPhone"):
             print(device["udid"])
             sys.exit(0)
-sys.exit("Aucun simulateur iPhone disponible.")
-')
+sys.exit("Aucun simulateur iPhone compatible avec le SDK " + sys.argv[1] + ".")
+' "$sdk_version")
 
 DB_PATH=:memory: node ../server/index.mjs &
 server_pid=$!
