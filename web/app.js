@@ -409,11 +409,12 @@ async function moderation() {
   const metrics = main.querySelector('#metrics');
   let metricsRequest = 0;
   let metricsPlatform = '';
+  let metricsCategory = '';
   async function loadMetrics() {
     const latest = ++metricsRequest;
     metrics.textContent = 'Chargement des indicateurs…';
     try {
-      const {data} = await api(route('/admin/moderation-metrics',{days:period.value, platform:metricsPlatform}),{role:'admin'});
+      const {data} = await api(route('/admin/moderation-metrics',{days:period.value, platform:metricsPlatform, category:metricsCategory}),{role:'admin'});
       if (scope !== screen || latest !== metricsRequest) return;
       const decisions = data.approved + data.refused;
       const approvalRate = decisions ? Math.round(data.approved * 100 / decisions) + ' %' : '—';
@@ -436,18 +437,24 @@ async function moderation() {
           <div><dt>Dépôts vérifiés sous 24 h</dt><dd>${escape(conversion(data.deposit.sms))}</dd></div>
         </dl><p class="muted">Les taux incluent les dépôts qui ont atteint leur délai d’observation.</p>
         <h3>Recherche et fiches</h3>
-        <label>Plateforme de recherche<select id="search-platform">${options({web:'Web',android:'Android',ios:'iOS',unknown:'Non renseignée'},metricsPlatform,'Toutes les plateformes')}</select></label>
+        <div class="grid"><label>Plateforme de recherche<select id="search-platform">${options({web:'Web',android:'Android',ios:'iOS',unknown:'Non renseignée'},metricsPlatform,'Toutes les plateformes')}</select></label>
+        <label>Catégorie recherchée<select id="search-category">${options({...categoryLabels,unfiltered:'Sans filtre de catégorie',unknown:'Non renseignée'},metricsCategory,'Toutes les recherches')}</select></label></div>
         <dl class="grid">
           <div><dt>Recherches abouties</dt><dd>${data.search.searches}</dd></div>
           <div><dt>Sans résultat</dt><dd>${conversion({completed:data.search.withoutResults,eligible:data.search.searches})}</dd></div>
           <div><dt>Avec une fiche ouverte sous 30 min</dt><dd>${conversion({completed:data.search.withDetail,eligible:data.search.searches})}</dd></div>
         </dl><p class="muted">Recherches lancées depuis le formulaire web ou le bouton Rechercher sur Android et iOS.</p>`;
-      const platformFilter = metrics.querySelector('#search-platform');
-      platformFilter.onchange = async () => {
-        metricsPlatform = platformFilter.value;
-        await loadMetrics();
-        if (scope === screen) metrics.querySelector('#search-platform')?.focus();
-      };
+      for (const [id, update] of [
+        ['search-platform', value => { metricsPlatform = value; }],
+        ['search-category', value => { metricsCategory = value; }],
+      ]) {
+        const filter = metrics.querySelector('#' + id);
+        filter.onchange = async () => {
+          update(filter.value);
+          await loadMetrics();
+          if (scope === screen) metrics.querySelector('#' + id)?.focus();
+        };
+      }
     } catch (error) {
       if (scope === screen && latest === metricsRequest) metrics.textContent = feedback(error);
     }

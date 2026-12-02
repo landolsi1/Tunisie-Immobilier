@@ -70,6 +70,9 @@ transaction(() => {
   if (!columns.some(column => column.name === 'platform')) {
     db.exec("ALTER TABLE measured_searches ADD COLUMN platform TEXT NOT NULL DEFAULT 'unknown'");
   }
+  if (!columns.some(column => column.name === 'category')) {
+    db.exec("ALTER TABLE measured_searches ADD COLUMN category TEXT NOT NULL DEFAULT 'unknown'");
+  }
 });
 transaction(() => {
   if (!db.prepare('INSERT OR IGNORE INTO metadata VALUES (?)').run('fixtures-v1').changes) return;
@@ -259,6 +262,8 @@ function depositMetrics(start, end) {
 function moderationMetrics(query) {
   const days = Number(query.get('days') ?? 7);
   const platform = query.get('platform');
+  const category = query.get('category');
+  if (category !== null && ![...categories,'unfiltered','unknown'].includes(category)) validate('category','INVALID_CATEGORY');
   if (platform !== null && ![...searchPlatforms,'unknown'].includes(platform)) validate('platform','INVALID_PLATFORM');
   if (![7,30].includes(days)) validate('days','INVALID_PERIOD');
   const end = Date.now();
@@ -291,7 +296,8 @@ function moderationMetrics(query) {
       SELECT COUNT(*) AS searches, COALESCE(SUM(empty),0) AS withoutResults,
         COALESCE(SUM(opened),0) AS withDetail
       FROM measured_searches WHERE occurred_at > ? AND occurred_at <= ? AND (? IS NULL OR platform = ?)
-    `).get(start,end,platform,platform),
+        AND (? IS NULL OR category = ?)
+    `).get(start,end,platform,platform,category,category),
     medianMs: delays.length ? (delays[middle] + delays[Math.floor((delays.length - 1) / 2)]) / 2 : null,
     p90Ms: delays.length ? delays[Math.ceil(delays.length * 0.9) - 1] : null,
   };
@@ -314,9 +320,10 @@ function operation(req, url, body) {
         const time = Date.now();
         const source = query.get('platform');
         const platform = searchPlatforms.includes(source) ? source : 'unknown';
+        const category = query.get('category') || 'unfiltered';
         db.prepare('DELETE FROM measured_searches WHERE occurred_at <= ?').run(time - 30 * 86400000);
-        db.prepare('INSERT OR IGNORE INTO measured_searches (id, occurred_at, empty, platform) VALUES (?,?,?,?)')
-          .run(searchId,time,Number(results.items.length === 0),platform);
+        db.prepare('INSERT OR IGNORE INTO measured_searches (id, occurred_at, empty, platform, category) VALUES (?,?,?,?,?)')
+          .run(searchId,time,Number(results.items.length === 0),platform,category);
       }
       return result(results);
     }

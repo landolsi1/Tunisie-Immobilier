@@ -68,6 +68,7 @@ test('publication modérée, droits, audit, retrait et stockage durable', async 
   await call(metricsPath,403,personal);
   await call(metricsPath + '?days=1',422,admin);
   await call(metricsPath + '?platform=desktop',422,admin);
+  await call(metricsPath + '?category=apartment',422,admin);
   const emptyMetrics = (await call(metricsPath,200,admin)).data;
   assert.equal(emptyMetrics.approved,0);
   assert.equal(emptyMetrics.medianMs,null);
@@ -77,7 +78,7 @@ test('publication modérée, droits, audit, retrait et stockage durable', async 
   const listingPath = '/listings/' + search.data.items[0].id;
   await call('/listings?limit=1&platform=web&searchId=' + measured,200);
   await call('/listings?limit=1&platform=web&searchId=' + measured + '&cursor=' + search.data.nextCursor,200);
-  await call('/listings?minPriceMillimes=9999999999&platform=android&searchId=' + empty,200);
+  await call('/listings?minPriceMillimes=9999999999&platform=android&category=agricultural_land&searchId=' + empty,200);
   await call('/listings/missing?searchId=' + measured,404);
   assert.deepEqual((await call(metricsPath,200,admin)).data.search,{ searches:3, withoutResults:1, withDetail:0 });
   await call(listingPath + '?searchId=' + empty,200);
@@ -91,6 +92,14 @@ test('publication modérée, droits, audit, retrait et stockage durable', async 
     unknown:{ searches:1, withoutResults:0, withDetail:0 },
   })) {
     assert.deepEqual((await call(metricsPath + '?platform=' + platform,200,admin)).data.search,expected);
+  }
+  for (const [filters, expected] of Object.entries({
+    'category=agricultural_land':{ searches:1, withoutResults:1, withDetail:0 },
+    'category=agricultural_land&platform=web':{ searches:0, withoutResults:0, withDetail:0 },
+    'category=unfiltered&platform=web':{ searches:1, withoutResults:0, withDetail:1 },
+    'category=unknown':{ searches:1, withoutResults:0, withDetail:0 },
+  })) {
+    assert.deepEqual((await call(metricsPath + '?' + filters,200,admin)).data.search,expected);
   }
 
 
