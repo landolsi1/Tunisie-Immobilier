@@ -372,14 +372,91 @@ function bindListingMap(map) {
     container.querySelector('a').focus();
   };
 }
+const favoritesKey = 'tunisie-immobilier.favorites';
+
+function readFavorites() {
+  try {
+    const entries = JSON.parse(localStorage.getItem(favoritesKey) ?? '[]');
+    if (!Array.isArray(entries)) return [];
+    return entries.filter(entry => typeof entry?.id === 'string' && entry.id && typeof entry.title === 'string');
+  } catch { return []; }
+}
+
+function showFavorites() {
+  setView(`<section class="panel">
+    <h1 tabindex="-1">Annonces favorites</h1>
+    <p id="favorites-status" role="status"></p><ul id="favorites-list"></ul>
+    <p><a href="#recherche">Rechercher des annonces</a></p>
+  </section>`);
+  const heading = main.querySelector('h1');
+  const list = main.querySelector('#favorites-list');
+  const status = main.querySelector('#favorites-status');
+  function render(entries) {
+    list.innerHTML = entries.map(({id,title}) => `<li><div class="row"><a href="#fiche/${encodeURIComponent(id)}?from=favorites">${escape(title)}</a>
+      <button type="button" class="secondary" aria-label="Retirer des favoris : ${escape(title)}">Retirer</button></div></li>`).join('');
+    list.hidden = entries.length === 0;
+    status.textContent = entries.length ? '' : 'Aucune annonce favorite dans ce navigateur.';
+    list.querySelectorAll('button').forEach((button,index) => {
+      button.onclick = () => {
+        const updated = readFavorites().filter(entry => entry.id !== entries[index].id);
+        try {
+          localStorage.setItem(favoritesKey,JSON.stringify(updated));
+        } catch {
+          status.textContent = 'Ce navigateur ne permet pas de modifier les favoris.';
+          return;
+        }
+        render(updated);
+        if (updated.length) status.textContent = 'Annonce retirée des favoris.';
+        (list.querySelectorAll('button')[index] ?? heading).focus();
+      };
+    });
+  }
+  render(readFavorites());
+}
+
 async function publicDetail(id, searchId, query) {
   const scope = screen;
-  const {data:item} = await api(route(`/listings/${encodeURIComponent(id)}`,{searchId}));
+  const fromFavorites = query.get('from') === 'favorites';
+  const returnLink = fromFavorites ? '#favoris' : route('#recherche',Object.fromEntries(query));
+  const returnLabel = fromFavorites ? 'Retour aux favoris' : 'Retour aux résultats';
+  let item;
+  try {
+    ({data:item} = await api(route(`/listings/${encodeURIComponent(id)}`,{searchId})));
+  } catch (error) {
+    if (error.status !== 404) throw error;
+    if (scope === screen) setView(`<section class="panel"><h1 tabindex="-1">Annonce indisponible</h1>
+      <p>Cette annonce n’est plus accessible publiquement.</p>
+      <p><a href="${escape(returnLink)}">← ${returnLabel}</a></p></section>`);
+    return;
+  }
   if (scope !== screen) return;
-  const returnLink = route('#recherche',Object.fromEntries(query));
-  setView(`<article class="panel"><p><a id="return-to-results" href="${escape(returnLink)}">← Retour aux résultats</a></p><h1 tabindex="-1">${escape(item.title)}</h1>${listingPresentation(item,image(item,true))}</article>`);
+  setView(`<article class="panel"><p><a id="return-to-results" href="${escape(returnLink)}">← ${returnLabel}</a></p>
+    <h1 tabindex="-1">${escape(item.title)}</h1>
+    <p><button type="button" id="favorite-toggle" class="secondary"></button></p><p id="favorite-status" role="status"></p>
+    ${listingPresentation(item,image(item,true))}</article>`);
   bindListingMap(item.map);
-  main.querySelector('#return-to-results').addEventListener('click', () => { returnToListing = id; });
+  if (!fromFavorites) {
+    main.querySelector('#return-to-results').addEventListener('click', () => { returnToListing = id; });
+  }
+  const favorite = main.querySelector('#favorite-toggle');
+  const status = main.querySelector('#favorite-status');
+  function updateButton(saved) {
+    favorite.textContent = saved ? 'Retirer des favoris' : 'Ajouter aux favoris';
+  }
+  updateButton(readFavorites().some(entry => entry.id === item.id));
+  favorite.onclick = () => {
+    const entries = readFavorites();
+    const saved = entries.some(entry => entry.id === item.id);
+    const updated = saved ? entries.filter(entry => entry.id !== item.id) : [{id:item.id,title:item.title},...entries];
+    try {
+      localStorage.setItem(favoritesKey,JSON.stringify(updated));
+    } catch {
+      status.textContent = 'Ce navigateur ne permet pas de modifier les favoris.';
+      return;
+    }
+    updateButton(!saved);
+    status.textContent = saved ? 'Annonce retirée des favoris.' : 'Annonce ajoutée aux favoris.';
+  };
 }
 function field(name, label, value = '', type = 'text', rules = '') {
   return `<label>${label}<input name="${name}" type="${type}" value="${escape(value)}" ${rules}></label>`;
@@ -865,7 +942,7 @@ async function navigate() {
     try { return decodeURIComponent(segment); } catch { return segment; }
   });
   const [page, role, id] = path;
-  const home = ({fiche:'recherche',modifier:role === 'pro' ? 'espace-pro' : 'mes-annonces',telephone:role === 'pro' ? 'espace-pro' : 'mes-annonces',historique:role === 'pro' ? 'espace-pro' : 'mes-annonces',examen:'moderation','journal-moderation':'moderation'})[page] || page || 'recherche';
+  const home = ({fiche:query.get('from') === 'favorites' ? 'favoris' : 'recherche',modifier:role === 'pro' ? 'espace-pro' : 'mes-annonces',telephone:role === 'pro' ? 'espace-pro' : 'mes-annonces',historique:role === 'pro' ? 'espace-pro' : 'mes-annonces',examen:'moderation','journal-moderation':'moderation'})[page] || page || 'recherche';
   for (const link of document.querySelectorAll('nav a')) {
     if (link.hash === `#${home}`) link.setAttribute('aria-current','page');
     else link.removeAttribute('aria-current');
@@ -873,6 +950,7 @@ async function navigate() {
   setView('<p role="status">Chargement…</p>',false);
   try {
     if (page === 'fiche') await publicDetail(role, id, query);
+    else if (page === 'favoris') showFavorites();
     else if (page === 'deposer') {
       if (enrollment) await editDeposit(enrollment.role,enrollment.id);
       else await startDeposit();
