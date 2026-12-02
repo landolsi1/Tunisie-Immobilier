@@ -101,7 +101,11 @@ function detail(l, user) {
   const photos = hasPhoto ? [`/v1/${photoScope}listings/${l.id}/photo`] : [];
   const publicInfo = { id: l.id, category: l.category, title: l.title, description: l.description, priceMillimes: l.priceMillimes, attributes: l.attributes, commune: commune ? { id: commune.id, name: commune.name, governorate: commune.governorate } : null, map: commune ? { precision: 'commune', latitude: commune.latitude, longitude: commune.longitude } : null, photos, publishedAt: l.publishedAt };
   if (!user) return publicInfo;
-  return { ...publicInfo, communeId: l.communeId, status: l.status, organizationId: l.organizationId, submittedAt: l.submittedAt, updatedAt: l.updatedAt, phone: l.phone ? { masked: '+216 •• ••• ••' + l.phone.at(-1), verified: proofValid(user.admin ? l.submittedProof?.verifiedAt : l.proofs[user.id]) } : null, lastRefusalReason: l.lastRefusalReason };
+  const hasSubmittedProof = l.submittedProof?.version === l.phoneVersion;
+  const verified = user.admin
+    ? hasSubmittedProof && (l.status === 'published' || proofValid(l.submittedProof.verifiedAt))
+    : proofValid(l.proofs[user.id]);
+  return { ...publicInfo, communeId: l.communeId, status: l.status, organizationId: l.organizationId, submittedAt: l.submittedAt, updatedAt: l.updatedAt, phone: l.phone ? { masked: '+216 •• ••• ••' + l.phone.at(-1), verified } : null, lastRefusalReason: l.lastRefusalReason, returnReason: l.returnReason ?? null };
 }
 function touch(l) { l.version++; l.updatedAt = now(); save(l); }
 function transition(l, status, actor, reason = null) {
@@ -109,7 +113,8 @@ function transition(l, status, actor, reason = null) {
   l.status = status;
   l.publishedAt = status === 'published' ? now() : null;
   if (status === 'pending') l.submittedAt = now();
-  if (status === 'refused') l.lastRefusalReason = reason;
+  l.lastRefusalReason = status === 'refused' ? reason : null;
+  l.returnReason = status === 'draft' || status === 'withdrawn' ? reason : null;
   db.prepare('INSERT INTO transitions VALUES (?,?)').run(l.id, JSON.stringify({ actorId: actor, oldStatus, newStatus: status, reason, occurredAt: now() }));
 }
 function phone(input) {
@@ -472,6 +477,7 @@ function operation(req, url, body) {
     const { decision, reason } = body;
     if (!['approve','refuse','withdraw'].includes(decision)) validate('decision','INVALID_ENUM');
     if (decision !== 'approve' && (typeof reason !== 'string' || !reason.trim())) validate('reason','REQUIRED');
+    if (decision !== 'approve' && reason.trim().length > 500) validate('reason','MAX_LENGTH_500');
     if (decision === 'withdraw' ? l.status !== 'published' : l.status !== 'pending') fail(409,'INVALID_TRANSITION');
     if (decision === 'approve' && (l.submittedProof?.version !== l.phoneVersion || !proofValid(l.submittedProof?.verifiedAt))) fail(409,'PHONE_VERIFICATION_REQUIRED');
     transition(l,{approve:'published',refuse:'refused',withdraw:'withdrawn'}[decision],user.id,decision === 'approve' ? null : reason.trim());

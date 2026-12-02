@@ -22,7 +22,7 @@ Version 0.1, proposition pour intégration web, Android et iOS. Exemples fictifs
 | `GET /admin/listings?status=pending` | Admin | File filtrable par `category` et triable par date de soumission avec `sort=oldest` (par défaut) ou `sort=newest`. L’identifiant départage les dates identiques. |
 | `GET /admin/listings/{id}` | Admin | Brouillon soumis à modération, tel que revu, avec statut, preuve SMS résumée et `ETag`. |
 | `GET /admin/listings/{id}/transitions` | Admin | Historique paginé avec acteur, date, transition et motif le cas échéant. |
-| `POST /admin/listings/{id}/decisions` | Admin | Corps `{"decision":"approve"}`, `{"decision":"refuse","reason":"…"}` ou `{"decision":"withdraw","reason":"…"}`. Refus et retrait admin exigent un motif non vide. |
+| `POST /admin/listings/{id}/decisions` | Admin | Corps `{"decision":"approve"}`, `{"decision":"refuse","reason":"…"}` ou `{"decision":"withdraw","reason":"…"}`. Refus et retrait admin exigent un motif de 1 à 500 caractères après suppression des espaces aux extrémités. |
 
 Les routes privées utilisent une session authentifiée ou un jeton Bearer. Le serveur lit l’identité depuis la session et contrôle les droits sur chaque mutation. Un identifiant d’annonce hors périmètre donne `404`. Un rôle admin manquant pour une route admin donne `403`. Les clients ne choisissent ni le propriétaire, ni l’acteur d’audit, ni l’état de publication. Les listes renvoient `{"items":[],"nextCursor":null}`, avec `limit` de 20 par défaut et 100 maximum. Recherche triée par date de publication décroissante puis identifiant décroissant. Les tris alternatifs proposés `price_asc` et `price_desc` départagent par identifiant. Un curseur est opaque et lié aux filtres et au tri.
 
@@ -53,7 +53,7 @@ Fiche publique minimale après publication d’une annonce fictive.
 
 La carte utilise exclusivement le centroïde du référentiel communal, avec `map: null` si ce référentiel ne fournit pas de coordonnées. Les réponses publiques excluent les données SMS, le téléphone de vérification, l’adresse exacte et les coordonnées propres au bien. Le client conserve la commune lisible si la carte ne charge pas.
 
-Le détail privé ajoute `status`, `organizationId` nullable, `submittedAt` nullable, `updatedAt`, `phone` sous la forme `{"masked":"+216 •• ••• ••0","verified":true}` et `lastRefusalReason` nullable. Le booléen `verified` décrit la capacité du demandeur courant à soumettre la version courante. Sur la vue admin, `verified` indique l’état de la preuve utilisée lors de la soumission. Les brouillons acceptent les détails métier incomplets. La soumission exige catégorie, titre, description, prix positif, commune et attributs de la catégorie.
+Le détail privé ajoute `status`, `organizationId` nullable, `submittedAt` nullable, `updatedAt`, `phone` sous la forme `{"masked":"+216 •• ••• ••0","verified":true}` ainsi que `lastRefusalReason` et `returnReason`, tous deux nullables. Le premier décrit le refus en cours. Le second indique pourquoi une annonce a été retirée ou renvoyée au brouillon, par exemple `SMS_PROOF_EXPIRED`, `PHONE_CHANGED` ou le motif saisi par l’administrateur. Le booléen `verified` décrit la capacité du demandeur courant à soumettre la version courante. Sur la vue admin, `verified` indique l’état de la preuve utilisée lors de la soumission. Les brouillons acceptent les détails métier incomplets. La soumission exige catégorie, titre, description, prix positif, commune et attributs de la catégorie.
 
 | Catégorie | Attributs requis à la soumission |
 |---|---|

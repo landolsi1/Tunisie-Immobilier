@@ -214,4 +214,46 @@ test('publication modérée, droits, audit, retrait et stockage durable', async 
   assert.equal((await call(metricsPath,200,admin)).data.approved,1);
   const audit = await call(mod + '/transitions',200,admin);
   assert.deepEqual(audit.data.items.map(item => item.newStatus),['withdrawn','published','pending']);
+  const firstAudit = await call(mod + '/transitions?limit=1',200,admin);
+  const secondAudit = await call(mod + '/transitions?limit=1&cursor=' + firstAudit.data.nextCursor,200,admin);
+  assert.equal(secondAudit.data.items[0].newStatus,'published');
+
+  const pro = { role:'pro' };
+  const proposal = await call('/me/listings',201,{ ...pro, body:{ organizationId:'org_demo', category:'land' } });
+  const proPath = '/me/listings/' + proposal.data.id;
+  const adminPath = '/admin/listings/' + proposal.data.id;
+  const edited = await call(proPath,200,{ ...pro, method:'PATCH', etag:proposal.etag, body:{
+    title:'Dossier pro', description:'Démonstration', communeId:'c_tunis', priceMillimes:40000000,
+    attributes:{ areaM2:250, usage:'Habitation', buildability:'yes' },
+  } });
+  const proPhone = await call(proPath + '/phone',200,{ ...pro, method:'PUT', etag:edited.etag, body:{ phone:'+21600000003' } });
+  const challenge = await call(proPath + '/sms-challenges',202,{ ...pro, etag:proPhone.etag, body:{} });
+  const verified = await call(proPath + '/sms-challenges/' + challenge.data.challengeId + '/verify',200,{
+    ...pro, etag:proPhone.etag, body:{ code:'123456' },
+  });
+  const submitted = await call(proPath + '/submit',200,{ ...pro, etag:verified.etag, body:{} });
+  await call(adminPath + '/decisions',422,{ ...admin, etag:submitted.etag, body:{ decision:'refuse', reason:'   ' } });
+  await call(adminPath + '/decisions',422,{ ...admin, etag:submitted.etag, body:{ decision:'refuse', reason:'a'.repeat(501) } });
+  const refused = await call(adminPath + '/decisions',200,{ ...admin, etag:submitted.etag, body:{ decision:'refuse', reason:'  Photo à corriger.  ' } });
+  assert.equal((await call(proPath,200,pro)).data.lastRefusalReason,'Photo à corriger.');
+  const resubmitted = await call(proPath + '/submit',200,{ ...pro, etag:refused.etag, body:{} });
+  assert.equal(resubmitted.data.lastRefusalReason,null);
+  const expiryDb = new DatabaseSync(join(folder,'test.sqlite'));
+  try {
+    const row = expiryDb.prepare('SELECT data FROM listings WHERE id=?').get(proposal.data.id);
+    const listing = JSON.parse(row.data);
+    listing.submittedProof.verifiedAt -= 2*day;
+    listing.proofs.pro -= 2*day;
+    expiryDb.prepare('UPDATE listings SET data=? WHERE id=?').run(JSON.stringify(listing),proposal.data.id);
+  } finally { expiryDb.close(); }
+  await call(adminPath + '/decisions',412,{ ...admin, etag:resubmitted.etag, body:{ decision:'approve' } });
+  const expired = await call(proPath,200,pro);
+  assert.equal(expired.data.status,'draft');
+  assert.equal(expired.data.returnReason,'SMS_PROOF_EXPIRED');
+  assert.equal((await call(adminPath + '/transitions',200,admin)).data.items[0].actorId,'system');
+  const publicFixture = await call('/admin/listings/l_terrain',200,admin);
+  await call('/admin/listings/l_terrain/decisions',200,{ ...admin, etag:publicFixture.etag, body:{ decision:'withdraw', reason:'Dossier en double.' } });
+  assert.equal((await call('/me/listings/l_terrain',200,pro)).data.returnReason,'Dossier en double.');
+  await call('/listings/l_terrain',404);
+
 });

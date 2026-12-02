@@ -6,6 +6,10 @@ const tokens = {person:'dev-particulier', pro:'dev-pro', admin:'dev-admin'};
 const proOrganization = 'org_demo';
 const prices = new Intl.NumberFormat('fr-TN', {style:'currency', currency:'TND', maximumFractionDigits:3});
 const searchState = new URLSearchParams();
+const returnReasons = {
+  SMS_PROOF_EXPIRED:'La vérification SMS a expiré pendant la modération. Vérifie le téléphone puis soumets à nouveau l’annonce.',
+  PHONE_CHANGED:'Le numéro a changé. Vérifie-le puis soumets à nouveau l’annonce.',
+};
 const queueFilters = {status:'pending', category:'', sort:'oldest'};
 const submissionDate = new Intl.DateTimeFormat('fr-TN',{dateStyle:'medium',timeStyle:'short',timeZone:'Africa/Tunis'});
 let screen = 0;
@@ -371,7 +375,7 @@ async function ownerList(role) {
       const writable = ['draft','refused','withdrawn'].includes(item.status);
       const active = ['pending','published'].includes(item.status);
       const id = encodeURIComponent(item.id);
-      return `<article class="panel"><p class="pill">${escape(statusLabels[item.status])}</p><h2>${escape(item.title || 'Annonce sans titre')}</h2>${item.lastRefusalReason ? `<p>Motif du refus : ${escape(item.lastRefusalReason)}</p>` : ''}
+      return `<article class="panel"><p class="pill">${escape(statusLabels[item.status])}</p><h2>${escape(item.title || 'Annonce sans titre')}</h2>${item.status === 'refused' && item.lastRefusalReason ? `<p>Motif du refus : ${escape(item.lastRefusalReason)}</p>` : ''}${item.returnReason ? `<p>${escape(Object.hasOwn(returnReasons,item.returnReason) ? returnReasons[item.returnReason] : item.returnReason)}</p>` : ''}
         <div class="row">${writable ? `<a class="button" href="#modifier/${role}/${id}">${item.status === 'refused' ? 'Corriger cette annonce' : 'Reprendre le dépôt'}</a>` : ''}
         ${active ? `<a class="button secondary" href="#telephone/${role}/${id}">Modifier le téléphone</a><form data-withdraw="${id}">${notice()}<button class="secondary">Retirer</button></form>` : ''}</div></article>`;
     }).join('');
@@ -544,24 +548,72 @@ async function moderation() {
   await load();
 }
 
-async function moderate(id) {
+function moderationHistory(items) {
+  return items.map(entry => `<li><time datetime="${escape(entry.occurredAt)}">${escape(submissionDate.format(new Date(entry.occurredAt)))}</time> · ${escape(entry.actorId)} · ${escape(statusLabels[entry.oldStatus])} → ${escape(statusLabels[entry.newStatus])}${entry.reason ? ` · ${escape(Object.hasOwn(returnReasons,entry.reason) ? returnReasons[entry.reason] : entry.reason)}` : ''}</li>`).join('');
+}
+async function moderate(id, message = '') {
   const scope = screen;
   const base = `/admin/listings/${encodeURIComponent(id)}`;
   const role = 'admin';
   const [{data:item, etag}, {data:history}] = await Promise.all([api(base,{role}),api(`${base}/transitions`,{role})]);
   if (scope !== screen) return;
   const actions = item.status === 'pending' ? '<button value="approve">Approuver</button><button class="secondary" value="refuse">Refuser</button>' : item.status === 'published' ? '<button class="secondary" value="withdraw">Retirer</button>' : '';
-  setView(`<article class="panel"><p><a href="#moderation">← Retour à la file</a></p><p class="pill">${escape(statusLabels[item.status])}</p><h1 tabindex="-1">${escape(item.title || 'Annonce sans titre')}</h1><p>${escape(categoryLabels[item.category])} · ${escape(locationText(item))} · ${escape(price(item))}</p><p>${escape(details(item))}</p><p>${escape(item.description)}</p><div data-private-photo></div><p>Vérification SMS : ${item.phone?.verified ? 'confirmée' : 'absente'}</p>
-    ${actions ? `<form><label>Motif de refus ou de retrait<textarea name="reason"></textarea></label>${notice()}<div class="row">${actions}</div></form>` : ''}</article>
-    <section class="panel"><h2>Historique</h2>${history.items.length ? `<ol>${history.items.map(entry => `<li>${escape(entry.createdAt ?? entry.occurredAt ?? entry.timestamp ?? entry.at)} · ${escape(entry.actorId ?? entry.actor)} · ${escape(statusLabels[entry.oldStatus] ?? entry.oldStatus)} → ${escape(statusLabels[entry.newStatus] ?? entry.newStatus)}${entry.reason ? ` · ${escape(entry.reason)}` : ''}</li>`).join('')}</ol>` : '<p>Aucune transition enregistrée.</p>'}</section>`);
-  const form = main.querySelector('form');
+  setView(`<article class="panel"><p><a href="#moderation">← Retour à la file</a></p><p class="pill">${escape(statusLabels[item.status])}</p><h1 tabindex="-1">${escape(item.title || 'Annonce sans titre')}</h1>
+    ${message ? `<p role="status">${escape(message)}</p><button class="secondary" id="next-review">Ouvrir le prochain dossier</button><p id="next-review-status" role="status"></p>` : ''}
+    <p>${escape(categoryLabels[item.category])} · ${escape(locationText(item))} · ${escape(price(item))}</p><p>${escape(details(item))}</p><p>${escape(item.description)}</p><div data-private-photo></div>
+    ${item.submittedAt ? `<p>Soumise le <time datetime="${escape(item.submittedAt)}">${escape(submissionDate.format(new Date(item.submittedAt)))}</time></p>` : ''}
+    <p>Vérification SMS : ${item.phone?.verified ? 'confirmée' : 'absente ou expirée'}</p>
+    ${actions ? `<form><label>Motif de refus ou de retrait<textarea name="reason" maxlength="500"></textarea></label>${notice()}<div class="row">${actions}</div></form>` : ''}</article>
+    <section class="panel"><h2>Historique</h2>${history.items.length ? `<ol id="review-history">${moderationHistory(history.items)}</ol>` : '<p>Aucune transition enregistrée.</p>'}
+    <button class="secondary" id="older-history" ${history.nextCursor ? '' : 'hidden'}>Afficher les actions précédentes</button><p id="history-status" role="status"></p></section>`);
   void showPrivatePhoto(item, role);
+  const older = main.querySelector('#older-history');
+  const historyList = main.querySelector('#review-history');
+  const historyStatus = main.querySelector('#history-status');
+  let cursor = history.nextCursor;
+  older.onclick = async () => {
+    older.disabled = true;
+    historyStatus.textContent = '';
+    try {
+      const {data} = await api(route(`${base}/transitions`,{cursor}),{role});
+      if (scope !== screen) return;
+      historyList.insertAdjacentHTML('beforeend',moderationHistory(data.items));
+      cursor = data.nextCursor;
+      older.hidden = !cursor;
+      historyStatus.textContent = `${data.items.length} action(s) supplémentaire(s).`;
+    } catch (error) {
+      historyStatus.textContent = feedback(error);
+    } finally { older.disabled = false; }
+  };
+  const next = main.querySelector('#next-review');
+  if (next) next.onclick = async () => {
+    const status = main.querySelector('#next-review-status');
+    next.disabled = true;
+    status.textContent = '';
+    try {
+      const {data} = await api(route('/admin/listings',{...queueFilters,status:'pending',limit:2}),{role});
+      if (scope !== screen) return;
+      const candidate = data.items.find(entry => entry.id !== id);
+      if (candidate) location.hash = '#examen/' + encodeURIComponent(candidate.id);
+      else status.textContent = 'Aucun autre dossier en attente pour cette catégorie.';
+    } catch (error) {
+      status.textContent = feedback(error);
+    } finally { next.disabled = false; }
+  };
+  const form = main.querySelector('form');
   if (form) action(form, async (data, button) => {
-    const decision = button?.value || 'approve';
+    const decision = button?.value;
+    if (!decision) return;
     const reason = data.get('reason').trim();
     if (decision !== 'approve' && !reason) throw new Error('Indique le motif de la décision.');
-    await api(`${base}/decisions`,{method:'POST',role,etag,body:decision === 'approve' ? {decision} : {decision,reason}});
-    if (scope === screen) await moderate(id);
+    let outcome = {approve:'Annonce publiée.',refuse:'Refus enregistré.',withdraw:'Annonce retirée de la recherche publique.'}[decision];
+    try {
+      await api(`${base}/decisions`,{method:'POST',role,etag,body:decision === 'approve' ? {decision} : {decision,reason}});
+    } catch (error) {
+      if (!['STALE_VERSION','INVALID_TRANSITION','PHONE_VERIFICATION_REQUIRED'].includes(error.code)) throw error;
+      outcome = 'Le dossier a changé depuis son ouverture. Son état et son historique ont été actualisés.';
+    }
+    if (scope === screen) await moderate(id,outcome);
   });
 }
 async function navigate() {
