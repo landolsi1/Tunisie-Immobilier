@@ -357,22 +357,33 @@ function listingPresentation(item, photo) {
   const place = escape(locationText(item));
   const map = item.map;
   const hasMap = map?.precision === 'commune' && Number.isFinite(map.latitude) && Number.isFinite(map.longitude);
+  const external = hasMap ? route('https://www.openstreetmap.org/', {mlat:map.latitude, mlon:map.longitude})
+    + `#map=13/${map.latitude}/${map.longitude}` : '';
   return `<p class="pill">${escape(categoryLabels[item.category])}</p><p><strong>${escape(price(item))}</strong> · ${place}</p>${photo}
     <h2>Caractéristiques</h2><p>${escape(details(item))}</p><p>${escape(item.description)}</p>
     <h2>Localisation</h2><p>${place}${item.commune ? ' · Localisation approximative à la commune' : ''}</p>
-    <div class="map" data-listing-map>${hasMap ? '<button type="button" data-load-map>Afficher la carte</button>' : '<p>Carte indisponible pour cette commune.</p>'}</div>`;
+    <div class="map" data-listing-map>${hasMap ? `<div data-map-embed></div>
+      <div class="row"><button type="button" data-load-map aria-expanded="false">Afficher la carte</button>
+      <a href="${escape(external)}" target="_blank" rel="noopener noreferrer">Ouvrir la carte dans OpenStreetMap (nouvel onglet)</a></div>`
+      : '<p>Carte indisponible pour cette commune.</p>'}</div>`;
 }
 function bindListingMap(map) {
   const container = main.querySelector('[data-listing-map]');
   const button = container?.querySelector('[data-load-map]');
   if (!button) return;
+  const embed = container.querySelector('[data-map-embed]');
   button.onclick = () => {
+    const expanded = button.getAttribute('aria-expanded') === 'true';
+    button.setAttribute('aria-expanded',String(!expanded));
+    button.textContent = expanded ? 'Afficher la carte' : 'Masquer la carte';
+    if (expanded) {
+      embed.replaceChildren();
+      return;
+    }
     const {latitude: lat, longitude: lon} = map;
     const bbox = [lon-.035,lat-.025,lon+.035,lat+.025].join(',');
     const source = route('https://www.openstreetmap.org/export/embed.html', {bbox, layer:'mapnik', marker:`${lat},${lon}`});
-    const external = route('https://www.openstreetmap.org/', {mlat:lat, mlon:lon});
-    container.innerHTML = `<iframe title="Carte de la commune" referrerpolicy="no-referrer" src="${escape(source)}"></iframe><p><a href="${escape(external)}#map=13/${lat}/${lon}">Ouvrir la carte dans OpenStreetMap</a></p>`;
-    container.querySelector('a').focus();
+    embed.innerHTML = `<iframe title="Carte de la commune" referrerpolicy="no-referrer" src="${escape(source)}"></iframe>`;
   };
 }
 const favoritesKey = 'tunisie-immobilier.favorites';
