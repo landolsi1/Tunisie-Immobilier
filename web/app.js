@@ -6,6 +6,7 @@ const tokens = {person:'dev-particulier', pro:'dev-pro', admin:'dev-admin'};
 const proOrganization = 'org_demo';
 const prices = new Intl.NumberFormat('fr-TN', {style:'currency', currency:'TND', maximumFractionDigits:3});
 const searchState = new URLSearchParams();
+let returnToListing;
 const returnReasons = {
   SMS_PROOF_EXPIRED:'La vérification SMS a expiré pendant la modération. Vérifie le téléphone puis soumets à nouveau l’annonce.',
   PHONE_CHANGED:'Le numéro a changé. Vérifie-le puis soumets à nouveau l’annonce.',
@@ -35,8 +36,18 @@ async function api(path, {role, method = 'GET', body, etag} = {}) {
   if (etag) headers['If-Match'] = etag;
   if (method === 'POST') headers['Idempotency-Key'] = Array.from(crypto.getRandomValues(new Uint8Array(16)), byte => byte.toString(16).padStart(2, '0')).join('');
   if (body !== undefined) headers['Content-Type'] = 'application/json';
-  const response = await fetch('/v1' + path, {method, headers, body: body === undefined ? undefined : JSON.stringify(body)});
-  const data = await response.json();
+  let response;
+  try {
+    response = await fetch('/v1' + path, {method, headers, body: body === undefined ? undefined : JSON.stringify(body)});
+  } catch {
+    throw new Error('Connexion au serveur impossible. Vérifie ta connexion puis réessaie.');
+  }
+  let data;
+  try {
+    data = await response.json();
+  } catch {
+    throw new Error('Le serveur a renvoyé une réponse illisible. Réessaie dans un instant.');
+  }
   if (!response.ok) {
     const error = new Error(data.error?.message || 'La demande a échoué.');
     error.code = data.error?.fields?.photo ?? data.error?.code;
@@ -137,7 +148,7 @@ function details(item) {
   return [values.areaM2 != null && `${values.areaM2} m²`, values.usage || values.farmingType, values.buildability && `Constructibilité : ${choices[values.buildability]}`, values.irrigation && `Irrigation : ${choices[values.irrigation]}`].filter(Boolean).join(' · ');
 }
 function listingCard(item, searchId) {
-  return `<article class="card">${image(item)}<p class="pill">${escape(categoryLabels[item.category])}</p><h2>${escape(item.title)}</h2><p><strong>${escape(price(item))}</strong> · ${escape(locationText(item))}</p><p class="muted">${escape(details(item))}</p><a class="button secondary" href="#fiche/${encodeURIComponent(item.id)}${searchId ? "/" + searchId : ""}" aria-label="Voir la fiche de ${escape(item.title)}">Voir la fiche</a></article>`;
+  return `<article class="card">${image(item)}<p class="pill">${escape(categoryLabels[item.category])}</p><h2>${escape(item.title)}</h2><p><strong>${escape(price(item))}</strong> · ${escape(locationText(item))}</p><p class="muted">${escape(details(item))}</p><a class="button secondary" data-listing-id="${escape(item.id)}" href="#fiche/${encodeURIComponent(item.id)}${searchId ? "/" + searchId : ""}" aria-label="Voir la fiche de ${escape(item.title)}">Voir la fiche</a></article>`;
 }
 async function search() {
   const scope = screen;
@@ -153,9 +164,21 @@ async function search() {
       <label data-filter="guesthouse">Capacité minimale<input name="minGuestCapacity" type="number" min="1" value="${escape(searchState.get('minGuestCapacity'))}"></label>
       <label>Tri<select name="sort">${options({default:'Plus récentes',price_asc:'Prix croissant',price_desc:'Prix décroissant'}, searchState.get('sort'))}</select></label>
     </div>${notice()}<div class="row"><button>Rechercher</button><button type="button" class="secondary" id="reset">Effacer les filtres</button></div></form>
-    <p id="result-count" aria-live="polite"></p><div id="results" class="grid"></div><p><button class="secondary" id="more" hidden>Charger les suivantes</button></p>`);
+    <h2 id="search-results-title" tabindex="-1">Résultats de recherche</h2>
+    <p id="result-count" role="status"></p><div id="results" class="grid"></div>
+    <p id="search-error" class="error" role="alert"></p>
+    <p><button class="secondary" id="retry-search" hidden>Réessayer la recherche</button>
+    <button class="secondary" id="more" hidden>Charger les suivantes</button></p>`);
   const form = main.querySelector('#search');
   const more = main.querySelector('#more');
+  const results = main.querySelector('#results');
+  const resultTitle = main.querySelector('#search-results-title');
+  const resultCount = main.querySelector('#result-count');
+  const errorMessage = main.querySelector('#search-error');
+  const retry = main.querySelector('#retry-search');
+  const focusOnReturn = returnToListing;
+  returnToListing = undefined;
+  let retryAppend = false;
   let cursor;
   let searchId;
   let request = 0;
@@ -170,16 +193,40 @@ async function search() {
     const params = Object.fromEntries(searchState);
     const {max, sort, ...filters} = params;
     const measuredId = searchId;
-    const {data} = await api(route('/listings', {...filters, searchId:measuredId, platform:measuredId ? 'web' : '', sort:sort === 'default' ? '' : sort, maxPriceMillimes:max ? Math.round(Number(max)*1000) : '', cursor:append ? cursor : ''}));
-    if (latest !== request || scope !== screen) return;
-    cursor = data.nextCursor;
-    const results = main.querySelector('#results');
-    const html = data.items.map(item => listingCard(item, measuredId)).join('');
-    if (append) results.insertAdjacentHTML('beforeend', html);
-    else results.innerHTML = html || '<p>Aucune annonce ne correspond aux filtres.</p>';
-    const count = results.querySelectorAll('article').length;
-    main.querySelector('#result-count').textContent = `${count} annonce${count === 1 ? '' : 's'} affichée${count === 1 ? '' : 's'}`;
-    more.hidden = !cursor;
+    const previousFocus = document.activeElement;
+    more.hidden = true;
+    retry.hidden = true;
+    errorMessage.textContent = '';
+    if (!append) {
+      cursor = null;
+      results.replaceChildren();
+    }
+    resultCount.textContent = 'Chargement des annonces…';
+    try {
+      const {data} = await api(route('/listings', {...filters, searchId:measuredId, platform:measuredId ? 'web' : '', sort:sort === 'default' ? '' : sort, maxPriceMillimes:max ? Math.round(Number(max)*1000) : '', cursor:append ? cursor : ''}));
+      if (latest !== request || scope !== screen) return;
+      cursor = data.nextCursor;
+      const html = data.items.map(item => listingCard(item, measuredId)).join('');
+      if (append) results.insertAdjacentHTML('beforeend', html);
+      else results.innerHTML = html || '<p>Aucune annonce ne correspond aux filtres.</p>';
+      const count = results.querySelectorAll('article').length;
+      resultCount.textContent = `${count} annonce${count === 1 ? '' : 's'} affichée${count === 1 ? '' : 's'}`;
+      more.hidden = !cursor;
+      if (focusOnReturn && latest === 1 && document.activeElement === previousFocus) {
+        const card = [...results.querySelectorAll('[data-listing-id]')].find(link => link.dataset.listingId === focusOnReturn);
+        (card ?? resultTitle).focus();
+      } else if (document.activeElement === document.body && (previousFocus === retry || previousFocus === more)) {
+        resultTitle.focus();
+      }
+    } catch (error) {
+      if (latest !== request || scope !== screen) return;
+      resultCount.textContent = '';
+      errorMessage.textContent = feedback(error);
+      retryAppend = append;
+      retry.textContent = append ? 'Réessayer de charger la suite' : 'Réessayer la recherche';
+      retry.hidden = false;
+      if ([previousFocus,document.body].includes(document.activeElement)) retry.focus();
+    }
   }
   form.elements.category.onchange = showFilters;
   showFilters();
@@ -195,12 +242,8 @@ async function search() {
     showFilters();
     form.requestSubmit();
   };
-  more.onclick = async () => {
-    more.disabled = true;
-    try { await load(true); }
-    catch (error) { form.querySelector('[role="alert"]').textContent = feedback(error); }
-    finally { more.disabled = false; }
-  };
+  more.onclick = () => load(true);
+  retry.onclick = () => load(retryAppend);
   await load();
 }
 function listingPresentation(item, photo) {
@@ -231,6 +274,7 @@ async function publicDetail(id, searchId) {
   if (scope !== screen) return;
   setView(`<article class="panel"><p><a href="#recherche">← Retour aux résultats</a></p><h1 tabindex="-1">${escape(item.title)}</h1>${listingPresentation(item,image(item,true))}</article>`);
   bindListingMap(item.map);
+  main.querySelector('a[href="#recherche"]').addEventListener('click', () => { returnToListing = id; });
 }
 function field(name, label, value = '', type = 'text', rules = '') {
   return `<label>${label}<input name="${name}" type="${type}" value="${escape(value)}" ${rules}></label>`;
