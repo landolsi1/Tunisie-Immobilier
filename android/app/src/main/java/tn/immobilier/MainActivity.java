@@ -130,7 +130,7 @@ public final class MainActivity extends Activity {
     private void loadResults(String category, String commune, String cursor, Button more, String searchId) {
         LinearLayout results = content.findViewWithTag("results");
         Uri.Builder query = new Uri.Builder().appendQueryParameter("limit", "20");
-        if (searchId != null) query.appendQueryParameter("searchId", searchId);
+        if (searchId != null) query.appendQueryParameter("searchId", searchId).appendQueryParameter("platform", "android");
         if (!category.isEmpty()) query.appendQueryParameter("category", category);
         if (!commune.isEmpty()) query.appendQueryParameter("communeId", commune);
         if (cursor != null) query.appendQueryParameter("cursor", cursor);

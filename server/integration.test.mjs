@@ -31,6 +31,17 @@ test('publication modérée, droits, audit, retrait et stockage durable', async 
     assert.ok(port);
     return 'http://127.0.0.1:' + port + '/v1';
   }
+  const previousDb = new DatabaseSync(join(folder,'test.sqlite'));
+  try {
+    previousDb.exec(`CREATE TABLE measured_searches (
+      id TEXT PRIMARY KEY, occurred_at INTEGER NOT NULL,
+      empty INTEGER NOT NULL, opened INTEGER NOT NULL DEFAULT 0
+    )`);
+    previousDb.prepare('INSERT INTO measured_searches (id, occurred_at, empty) VALUES (?,?,?)')
+      .run('c'.repeat(32),Date.now(),0);
+  } finally {
+    previousDb.close();
+  }
   let api = await start();
   const home = new URL('/', api);
   for (const [path, contentType] of [['/', 'text/html'], ['/app.js', 'text/javascript'], ['/style.css', 'text/css']]) {
@@ -56,22 +67,31 @@ test('publication modérée, droits, audit, retrait et stockage durable', async 
   await call(metricsPath,401);
   await call(metricsPath,403,personal);
   await call(metricsPath + '?days=1',422,admin);
+  await call(metricsPath + '?platform=desktop',422,admin);
   const emptyMetrics = (await call(metricsPath,200,admin)).data;
   assert.equal(emptyMetrics.approved,0);
   assert.equal(emptyMetrics.medianMs,null);
   const measured = 'a'.repeat(32);
   const empty = 'b'.repeat(32);
-  const search = await call('/listings?limit=1&searchId=' + measured,200);
+  const search = await call('/listings?limit=1&platform=web&searchId=' + measured,200);
   const listingPath = '/listings/' + search.data.items[0].id;
-  await call('/listings?limit=1&searchId=' + measured,200);
-  await call('/listings?limit=1&searchId=' + measured + '&cursor=' + search.data.nextCursor,200);
-  await call('/listings?minPriceMillimes=9999999999&searchId=' + empty,200);
+  await call('/listings?limit=1&platform=web&searchId=' + measured,200);
+  await call('/listings?limit=1&platform=web&searchId=' + measured + '&cursor=' + search.data.nextCursor,200);
+  await call('/listings?minPriceMillimes=9999999999&platform=android&searchId=' + empty,200);
   await call('/listings/missing?searchId=' + measured,404);
-  assert.deepEqual((await call(metricsPath,200,admin)).data.search,{ searches:2, withoutResults:1, withDetail:0 });
+  assert.deepEqual((await call(metricsPath,200,admin)).data.search,{ searches:3, withoutResults:1, withDetail:0 });
   await call(listingPath + '?searchId=' + empty,200);
   await call(listingPath + '?searchId=' + measured,200);
   await call(listingPath + '?searchId=' + measured,200);
-  assert.deepEqual((await call(metricsPath,200,admin)).data.search,{ searches:2, withoutResults:1, withDetail:1 });
+  assert.deepEqual((await call(metricsPath,200,admin)).data.search,{ searches:3, withoutResults:1, withDetail:1 });
+  for (const [platform, expected] of Object.entries({
+    web:{ searches:1, withoutResults:0, withDetail:1 },
+    android:{ searches:1, withoutResults:1, withDetail:0 },
+    ios:{ searches:0, withoutResults:0, withDetail:0 },
+    unknown:{ searches:1, withoutResults:0, withDetail:0 },
+  })) {
+    assert.deepEqual((await call(metricsPath + '?platform=' + platform,200,admin)).data.search,expected);
+  }
 
 
   const draft = await call('/me/listings',201,{ ...personal, body:{ category:'agricultural_land' }, key:'draft-1' });

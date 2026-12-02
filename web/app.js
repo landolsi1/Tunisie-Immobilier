@@ -163,7 +163,7 @@ async function search() {
     const params = Object.fromEntries(searchState);
     const {max, sort, ...filters} = params;
     const measuredId = searchId;
-    const {data} = await api(route('/listings', {...filters, searchId:measuredId, sort:sort === 'default' ? '' : sort, maxPriceMillimes:max ? Math.round(Number(max)*1000) : '', cursor:append ? cursor : ''}));
+    const {data} = await api(route('/listings', {...filters, searchId:measuredId, platform:measuredId ? 'web' : '', sort:sort === 'default' ? '' : sort, maxPriceMillimes:max ? Math.round(Number(max)*1000) : '', cursor:append ? cursor : ''}));
     if (latest !== request || scope !== screen) return;
     cursor = data.nextCursor;
     const results = main.querySelector('#results');
@@ -408,11 +408,12 @@ async function moderation() {
   const period = main.querySelector('#metrics-period');
   const metrics = main.querySelector('#metrics');
   let metricsRequest = 0;
+  let metricsPlatform = '';
   async function loadMetrics() {
     const latest = ++metricsRequest;
     metrics.textContent = 'Chargement des indicateurs…';
     try {
-      const {data} = await api(route('/admin/moderation-metrics',{days:period.value}),{role:'admin'});
+      const {data} = await api(route('/admin/moderation-metrics',{days:period.value, platform:metricsPlatform}),{role:'admin'});
       if (scope !== screen || latest !== metricsRequest) return;
       const decisions = data.approved + data.refused;
       const approvalRate = decisions ? Math.round(data.approved * 100 / decisions) + ' %' : '—';
@@ -435,11 +436,18 @@ async function moderation() {
           <div><dt>Dépôts vérifiés sous 24 h</dt><dd>${escape(conversion(data.deposit.sms))}</dd></div>
         </dl><p class="muted">Les taux incluent les dépôts qui ont atteint leur délai d’observation.</p>
         <h3>Recherche et fiches</h3>
+        <label>Plateforme de recherche<select id="search-platform">${options({web:'Web',android:'Android',ios:'iOS',unknown:'Non renseignée'},metricsPlatform,'Toutes les plateformes')}</select></label>
         <dl class="grid">
           <div><dt>Recherches abouties</dt><dd>${data.search.searches}</dd></div>
           <div><dt>Sans résultat</dt><dd>${conversion({completed:data.search.withoutResults,eligible:data.search.searches})}</dd></div>
           <div><dt>Avec une fiche ouverte sous 30 min</dt><dd>${conversion({completed:data.search.withDetail,eligible:data.search.searches})}</dd></div>
         </dl><p class="muted">Recherches lancées depuis le formulaire web ou le bouton Rechercher sur Android et iOS.</p>`;
+      const platformFilter = metrics.querySelector('#search-platform');
+      platformFilter.onchange = async () => {
+        metricsPlatform = platformFilter.value;
+        await loadMetrics();
+        if (scope === screen) metrics.querySelector('#search-platform')?.focus();
+      };
     } catch (error) {
       if (scope === screen && latest === metricsRequest) metrics.textContent = feedback(error);
     }

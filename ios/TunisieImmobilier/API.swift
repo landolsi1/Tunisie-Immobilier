@@ -142,7 +142,8 @@ struct API {
 
     func listings(category: Category?, commune: String?, cursor: String? = nil, searchId: String? = nil) async throws -> Page<Listing> {
         try await request("listings", query: [
-            item("category", category?.rawValue), item("communeId", commune), item("cursor", cursor), item("searchId", searchId)
+            item("category", category?.rawValue), item("communeId", commune), item("cursor", cursor), item("searchId", searchId),
+            item("platform", searchId == nil ? nil : "ios")
         ]).value
     }
 

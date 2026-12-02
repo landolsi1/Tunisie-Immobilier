@@ -29,6 +29,7 @@ db.exec(`
   CREATE TABLE IF NOT EXISTS replays (account TEXT NOT NULL, key TEXT NOT NULL, fingerprint TEXT NOT NULL, result TEXT NOT NULL, PRIMARY KEY(account,key));
 `);
 const now = () => new Date().toISOString();
+const searchPlatforms = ['web','android','ios'];
 const categories = ['land','agricultural_land','guesthouse'];
 const communes = [
   { id: 'c_tunis', name: 'Tunis', governorate: 'Tunis', latitude: 36.8065, longitude: 10.1815 },
@@ -64,6 +65,12 @@ function transaction(callback) {
 function emptyListing(id, owner, organizationId, category) {
   return { id, owner, organizationId, category, status: 'draft', title: '', description: '', priceMillimes: null, communeId: null, attributes: {}, phone: null, phoneVersion: 0, proofs: {}, submittedProof: null, version: 1, updatedAt: now(), submittedAt: null, publishedAt: null, lastRefusalReason: null };
 }
+transaction(() => {
+  const columns = db.prepare('PRAGMA table_info(measured_searches)').all();
+  if (!columns.some(column => column.name === 'platform')) {
+    db.exec("ALTER TABLE measured_searches ADD COLUMN platform TEXT NOT NULL DEFAULT 'unknown'");
+  }
+});
 transaction(() => {
   if (!db.prepare('INSERT OR IGNORE INTO metadata VALUES (?)').run('fixtures-v1').changes) return;
   const fixtures = [
@@ -251,6 +258,8 @@ function depositMetrics(start, end) {
 }
 function moderationMetrics(query) {
   const days = Number(query.get('days') ?? 7);
+  const platform = query.get('platform');
+  if (platform !== null && ![...searchPlatforms,'unknown'].includes(platform)) validate('platform','INVALID_PLATFORM');
   if (![7,30].includes(days)) validate('days','INVALID_PERIOD');
   const end = Date.now();
   const start = end - days * 86400000;
@@ -281,8 +290,8 @@ function moderationMetrics(query) {
     search: db.prepare(`
       SELECT COUNT(*) AS searches, COALESCE(SUM(empty),0) AS withoutResults,
         COALESCE(SUM(opened),0) AS withDetail
-      FROM measured_searches WHERE occurred_at > ? AND occurred_at <= ?
-    `).get(start,end),
+      FROM measured_searches WHERE occurred_at > ? AND occurred_at <= ? AND (? IS NULL OR platform = ?)
+    `).get(start,end,platform,platform),
     medianMs: delays.length ? (delays[middle] + delays[Math.floor((delays.length - 1) / 2)]) / 2 : null,
     p90Ms: delays.length ? delays[Math.ceil(delays.length * 0.9) - 1] : null,
   };
@@ -303,9 +312,11 @@ function operation(req, url, body) {
       const results = search(query);
       if (measured && !query.has('cursor')) {
         const time = Date.now();
+        const source = query.get('platform');
+        const platform = searchPlatforms.includes(source) ? source : 'unknown';
         db.prepare('DELETE FROM measured_searches WHERE occurred_at <= ?').run(time - 30 * 86400000);
-        db.prepare('INSERT OR IGNORE INTO measured_searches (id, occurred_at, empty) VALUES (?,?,?)')
-          .run(searchId,time,Number(results.items.length === 0));
+        db.prepare('INSERT OR IGNORE INTO measured_searches (id, occurred_at, empty, platform) VALUES (?,?,?,?)')
+          .run(searchId,time,Number(results.items.length === 0),platform);
       }
       return result(results);
     }
