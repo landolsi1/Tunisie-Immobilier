@@ -1,0 +1,81 @@
+// !$*UTF8*$!
+{
+	archiveVersion = 1;
+	classes = {};
+	objectVersion = 56;
+	objects = {
+		A00000000000000000000001 = {isa = PBXBuildFile; fileRef = A00000000000000000000011; };
+		A00000000000000000000002 = {isa = PBXBuildFile; fileRef = A00000000000000000000012; };
+		A00000000000000000000003 = {isa = PBXBuildFile; fileRef = A00000000000000000000013; };
+		A00000000000000000000011 = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = API.swift; sourceTree = "<group>"; };
+		A00000000000000000000012 = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TunisieImmobilierApp.swift; sourceTree = "<group>"; };
+		A00000000000000000000013 = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DepositView.swift; sourceTree = "<group>"; };
+		A00000000000000000000014 = {isa = PBXFileReference; lastKnownFileType = text.plist.xml; path = Info.plist; sourceTree = "<group>"; };
+		A00000000000000000000015 = {isa = PBXFileReference; explicitFileType = wrapper.application; path = TunisieImmobilier.app; sourceTree = BUILT_PRODUCTS_DIR; };
+		A00000000000000000000021 = {
+			isa = PBXGroup;
+			children = (A00000000000000000000022, A00000000000000000000023,);
+			sourceTree = "<group>";
+		};
+		A00000000000000000000022 = {
+			isa = PBXGroup;
+			children = (A00000000000000000000011, A00000000000000000000012, A00000000000000000000013, A00000000000000000000014,);
+			path = TunisieImmobilier;
+			sourceTree = "<group>";
+		};
+		A00000000000000000000023 = {
+			isa = PBXGroup;
+			children = (A00000000000000000000015,);
+			name = Products;
+			sourceTree = "<group>";
+		};
+		A00000000000000000000031 = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = A00000000000000000000042;
+			buildPhases = (A00000000000000000000032,);
+			buildRules = ();
+			dependencies = ();
+			name = TunisieImmobilier;
+			productName = TunisieImmobilier;
+			productReference = A00000000000000000000015;
+			productType = "com.apple.product-type.application";
+		};
+		A00000000000000000000032 = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (A00000000000000000000001, A00000000000000000000002, A00000000000000000000003,);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		A00000000000000000000033 = {
+			isa = PBXProject;
+			attributes = {LastSwiftUpdateCheck = 1500; LastUpgradeCheck = 1500;};
+			buildConfigurationList = A00000000000000000000041;
+			compatibilityVersion = "Xcode 14.0";
+			developmentRegion = fr;
+			hasScannedForEncodings = 0;
+			knownRegions = (fr, en, Base,);
+			mainGroup = A00000000000000000000021;
+			productRefGroup = A00000000000000000000023;
+			projectDirPath = "";
+			projectRoot = "";
+			targets = (A00000000000000000000031,);
+		};
+		A00000000000000000000041 = {
+			isa = XCConfigurationList;
+			buildConfigurations = (A00000000000000000000051, A00000000000000000000052,);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
+		A00000000000000000000042 = {
+			isa = XCConfigurationList;
+			buildConfigurations = (A00000000000000000000053, A00000000000000000000054,);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
+		A00000000000000000000051 = {isa = XCBuildConfiguration; name = Debug; buildSettings = {SDKROOT = iphoneos; IPHONEOS_DEPLOYMENT_TARGET = 17.0; SWIFT_VERSION = 5.0; SWIFT_OPTIMIZATION_LEVEL = "-Onone";};};
+		A00000000000000000000052 = {isa = XCBuildConfiguration; name = Release; buildSettings = {SDKROOT = iphoneos; IPHONEOS_DEPLOYMENT_TARGET = 17.0; SWIFT_VERSION = 5.0; SWIFT_COMPILATION_MODE = wholemodule;};};
+		A00000000000000000000053 = {isa = XCBuildConfiguration; name = Debug; buildSettings = {INFOPLIST_FILE = TunisieImmobilier/Info.plist; PRODUCT_BUNDLE_IDENTIFIER = tn.tunisieimmobilier.demo; PRODUCT_NAME = "$(TARGET_NAME)"; TARGETED_DEVICE_FAMILY = "1,2";};};
+		A00000000000000000000054 = {isa = XCBuildConfiguration; name = Release; buildSettings = {INFOPLIST_FILE = TunisieImmobilier/Info.plist; PRODUCT_BUNDLE_IDENTIFIER = tn.tunisieimmobilier.demo; PRODUCT_NAME = "$(TARGET_NAME)"; TARGETED_DEVICE_FAMILY = "1,2";};};
+	};
+	rootObject = A00000000000000000000033;
+}

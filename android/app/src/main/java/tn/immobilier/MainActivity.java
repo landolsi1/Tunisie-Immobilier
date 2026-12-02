@@ -1,0 +1,550 @@
+package tn.immobilier;
+
+import android.app.Activity;
+import android.content.ActivityNotFoundException;
+import android.content.Intent;
+import android.graphics.Color;
+import android.net.Uri;
+import android.os.Bundle;
+import android.text.InputType;
+import android.view.View;
+import android.view.ViewGroup;
+import android.widget.ArrayAdapter;
+import android.widget.Button;
+import android.widget.EditText;
+import android.widget.LinearLayout;
+import android.widget.ScrollView;
+import android.widget.Spinner;
+import android.widget.TextView;
+
+import org.json.JSONArray;
+import org.json.JSONObject;
+
+import java.math.BigDecimal;
+import java.text.NumberFormat;
+import java.util.ArrayList;
+import java.util.LinkedHashSet;
+import java.util.Locale;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+
+public final class MainActivity extends Activity {
+    private static final String[] CATEGORIES = {"land", "agricultural_land", "guesthouse"};
+    private static final String[] LABELS = {"Terrain", "Terrain agricole", "Maison d’hôtes"};
+    private static final String[] CHOICES = {"yes", "no", "unknown"};
+    private static final String[] CHOICE_LABELS = {"Oui", "Non", "Inconnu"};
+
+    private final Api api = new Api();
+    private final ExecutorService executor = Executors.newSingleThreadExecutor();
+    private final ArrayList<JSONObject> communes = new ArrayList<>();
+    private LinearLayout content;
+    private ScrollView scroll;
+    private LinearLayout searchPage;
+    private TextView status;
+    private String draftId;
+    private String etag;
+    private String challengeId;
+    private String draftCategory;
+    private String draftPhone;
+    private boolean busy;
+
+    @Override public void onCreate(Bundle state) {
+        super.onCreate(state);
+        if (state != null) {
+            draftId = state.getString("draftId");
+            draftCategory = state.getString("draftCategory");
+        }
+        showSearch();
+        loadCommunes();
+    }
+
+    @Override protected void onSaveInstanceState(Bundle state) {
+        super.onSaveInstanceState(state);
+        state.putString("draftId", draftId);
+        state.putString("draftCategory", draftCategory);
+    }
+
+    @Override public void onBackPressed() {
+        if (busy) return;
+        if (content == searchPage) {
+            super.onBackPressed();
+        } else {
+            showSearch();
+        }
+    }
+
+    @Override protected void onDestroy() {
+        executor.shutdownNow();
+        super.onDestroy();
+    }
+
+    private void loadCommunes() {
+        run(() -> api.call("GET", "/communes", null, null).body.getJSONArray("items"), items -> {
+            communes.clear();
+            for (int i = 0; i < items.length(); i++) {
+                communes.add(items.optJSONObject(i));
+            }
+            showSearch();
+            loadResults("", "", null, null);
+        });
+    }
+
+    private void showSearch() {
+        screen("Tunisie Immobilier");
+        searchPage = content;
+        String[] searchCategories = {"Toutes les catégories", LABELS[0], LABELS[1], LABELS[2]};
+        Spinner categories = select("Catégorie", searchCategories);
+        Spinner locality = select("Commune", communeNames(true));
+        Button search = button("Rechercher", () -> {
+            if (communes.isEmpty()) {
+                loadCommunes();
+                return;
+            }
+            int position = categories.getSelectedItemPosition();
+            String category = position == 0 ? "" : CATEGORIES[position - 1];
+            int selection = locality.getSelectedItemPosition();
+            String commune = selection == 0 ? "" : communes.get(selection - 1).optString("id");
+            loadResults(category, commune, null, null);
+        });
+        if (communes.isEmpty()) {
+            search.setText("Charger les communes");
+        }
+        button(draftId == null ? "Déposer une annonce" : "Reprendre le dépôt", this::openDeposit);
+        addStatus();
+        LinearLayout results = new LinearLayout(this);
+        results.setOrientation(LinearLayout.VERTICAL);
+        results.setTag("results");
+        content.addView(results);
+    }
+
+    private void loadResults(String category, String commune, String cursor, Button more) {
+        LinearLayout results = content.findViewWithTag("results");
+        Uri.Builder query = new Uri.Builder().appendQueryParameter("limit", "20");
+        if (!category.isEmpty()) query.appendQueryParameter("category", category);
+        if (!commune.isEmpty()) query.appendQueryParameter("communeId", commune);
+        if (cursor != null) query.appendQueryParameter("cursor", cursor);
+
+        run(() -> api.call("GET", "/listings" + query.build().toString(), null, null).body, body -> {
+            if (more != null) results.removeView(more);
+            if (cursor == null) results.removeAllViews();
+            JSONArray items = body.optJSONArray("items");
+            if (items == null || items.length() == 0) {
+                if (cursor == null) text(results, "Aucune annonce pour ces filtres.", 16);
+                return;
+            }
+            for (int index = 0; index < items.length(); index++) {
+                JSONObject item = items.optJSONObject(index);
+                if (item == null) continue;
+                JSONObject place = item.optJSONObject("commune");
+                String subtitle = price(item) + " · " + (place == null ? "" : place.optString("name"));
+                Button listing = new Button(this);
+                listing.setAllCaps(false);
+                listing.setText(item.optString("title") + "\n" + subtitle);
+                listing.setOnClickListener(view -> loadDetail(item.optString("id")));
+                results.addView(listing);
+            }
+            if (!body.isNull("nextCursor")) {
+                String next = body.optString("nextCursor");
+                if (!next.isEmpty()) {
+                    Button nextPage = new Button(this);
+                    nextPage.setText("Plus de résultats");
+                    nextPage.setOnClickListener(view -> loadResults(category, commune, next, nextPage));
+                    results.addView(nextPage);
+                }
+            }
+        });
+    }
+
+    private void loadDetail(String id) {
+        int position = scroll.getScrollY();
+        run(() -> api.call("GET", "/listings/" + Uri.encode(id), null, null).body, item -> {
+            screen(item.optString("title"));
+            button("Retour aux résultats", () -> {
+                content = searchPage;
+                scroll.removeAllViews();
+                ((ViewGroup) content.getParent()).removeView(content);
+                scroll.addView(content);
+                status = content.findViewWithTag("status");
+                scroll.post(() -> scroll.scrollTo(0, position));
+            });
+            text(content, categoryLabel(item.optString("category")) + " · " + price(item), 18);
+            text(content, item.optString("description"), 16);
+            showAttributes(item);
+            JSONObject commune = item.optJSONObject("commune");
+            String communeName = commune == null ? "" : commune.optString("name");
+            text(content, "Localisation approximative", 18);
+            text(content, communeName, 16);
+            addStatus();
+            JSONObject map = item.optJSONObject("map");
+            if (map == null) {
+                status.setText("Carte indisponible.");
+            } else {
+                button("Ouvrir la carte de la commune", () -> openMap(map, communeName));
+            }
+        });
+    }
+
+    private void showAttributes(JSONObject item) {
+        JSONObject attributes = item.optJSONObject("attributes");
+        if (attributes == null) return;
+        switch (item.optString("category")) {
+            case "land":
+                text(content, attributes.optString("areaM2") + " m² · " + attributes.optString("usage"), 16);
+                text(content, "Constructibilité · " + choiceLabel(attributes.optString("buildability")), 16);
+                break;
+            case "agricultural_land":
+                text(content, attributes.optString("areaM2") + " m² · " + attributes.optString("farmingType"), 16);
+                text(content, "Irrigation · " + choiceLabel(attributes.optString("irrigation")), 16);
+                break;
+            case "guesthouse":
+                text(content, attributes.optString("rooms") + " chambres · "
+                    + attributes.optString("guestCapacity") + " personnes", 16);
+                JSONArray amenities = attributes.optJSONArray("amenities");
+                if (amenities != null && amenities.length() > 0) {
+                    ArrayList<String> equipment = new ArrayList<>();
+                    for (int i = 0; i < amenities.length(); i++) equipment.add(amenities.optString(i));
+                    text(content, String.join(", ", equipment), 16);
+                }
+                break;
+        }
+    }
+
+    private void openMap(JSONObject map, String communeName) {
+        double latitude = map.optDouble("latitude");
+        double longitude = map.optDouble("longitude");
+        if (!Double.isFinite(latitude) || !Double.isFinite(longitude) || Math.abs(latitude) > 90 || Math.abs(longitude) > 180) {
+            status.setText("Carte indisponible. Commune · " + communeName);
+            return;
+        }
+        String point = latitude + "," + longitude;
+        Uri uri = Uri.parse("geo:" + point + "?q=" + Uri.encode(point + "(" + communeName + ")"));
+        try {
+            startActivity(new Intent(Intent.ACTION_VIEW, uri));
+        } catch (ActivityNotFoundException error) {
+            status.setText("Aucune application de cartographie disponible. Commune · " + communeName);
+        }
+    }
+
+    private void openDeposit() {
+        if (communes.isEmpty()) {
+            status.setText("Charge les communes avant de commencer.");
+            return;
+        }
+        if (draftId != null) {
+            run(() -> api.call("GET", draftPath(), null, null), result -> {
+                etag = result.etag;
+                draftCategory = result.body.optString("category", draftCategory);
+                showDetailsForm(result.body);
+            });
+            return;
+        }
+        screen("Nouvelle annonce");
+        button("Retour à la recherche", this::showSearch);
+        Spinner category = select("Catégorie", LABELS);
+        addStatus();
+        button("Continuer", () -> {
+            String selected = CATEGORIES[category.getSelectedItemPosition()];
+            run(() -> api.call("POST", "/me/listings", new JSONObject().put("category", selected), null), result -> {
+                draftId = result.body.optString("id");
+                draftCategory = selected;
+                etag = result.etag;
+                showDetailsForm(result.body);
+            });
+        });
+    }
+
+    private void showDetailsForm(JSONObject existing) {
+        screen("Détails · " + categoryLabel(draftCategory));
+        button("Retour à la recherche", this::showSearch);
+        EditText title = field("Titre", InputType.TYPE_CLASS_TEXT, existing.optString("title", ""));
+        EditText description = field("Description", InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_MULTI_LINE,
+            existing.optString("description", ""));
+        String price = existing.isNull("priceMillimes") ? "" :
+            BigDecimal.valueOf(existing.optLong("priceMillimes"), 3).stripTrailingZeros().toPlainString();
+        EditText amount = field("Prix en dinars", decimalInput(), price);
+        Spinner commune = select("Commune", communeNames(false));
+        JSONObject selectedCommune = existing.optJSONObject("commune");
+        String currentCommune = selectedCommune == null ? existing.optString("communeId") : selectedCommune.optString("id");
+        for (int i = 0; i < communes.size(); i++) {
+            if (currentCommune.equals(communes.get(i).optString("id"))) commune.setSelection(i);
+        }
+
+        JSONObject saved = existing.optJSONObject("attributes");
+        JSONObject previous = saved == null ? new JSONObject() : saved;
+        boolean guesthouse = "guesthouse".equals(draftCategory);
+        boolean farmland = "agricultural_land".equals(draftCategory);
+        EditText primary = field(guesthouse ? "Nombre de chambres" : "Surface", guesthouse ?
+            InputType.TYPE_CLASS_NUMBER : decimalInput(), previous.optString(guesthouse ? "rooms" : "areaM2", ""));
+        Spinner unit = farmland ? select("Unité de surface", new String[]{"m²", "ha"}) : null;
+        EditText secondary = field(guesthouse ? "Capacité d’accueil" : farmland ? "Type d’exploitation" : "Usage",
+            guesthouse ? InputType.TYPE_CLASS_NUMBER : InputType.TYPE_CLASS_TEXT,
+            previous.optString(guesthouse ? "guestCapacity" : farmland ? "farmingType" : "usage", ""));
+        Spinner choice = guesthouse ? null : select(farmland ? "Irrigation" : "Constructibilité", CHOICE_LABELS);
+        if (choice != null) {
+            String value = previous.optString(farmland ? "irrigation" : "buildability", "unknown");
+            for (int i = 0; i < CHOICES.length; i++) if (CHOICES[i].equals(value)) choice.setSelection(i);
+        }
+        String equipments = "";
+        JSONArray savedAmenities = previous.optJSONArray("amenities");
+        if (savedAmenities != null) {
+            ArrayList<String> items = new ArrayList<>();
+            for (int i = 0; i < savedAmenities.length(); i++) items.add(savedAmenities.optString(i));
+            equipments = String.join(", ", items);
+        }
+        EditText amenities = guesthouse ? field("Équipements séparés par des virgules",
+            InputType.TYPE_CLASS_TEXT, equipments) : null;
+        addStatus();
+
+        button("Enregistrer et continuer", () -> {
+            if (busy) return;
+            try {
+                JSONObject attributes = new JSONObject();
+                if (guesthouse) {
+                    int rooms = Integer.parseInt(value(primary));
+                    int capacity = Integer.parseInt(value(secondary));
+                    if (rooms <= 0 || capacity <= 0) throw new IllegalArgumentException();
+                    LinkedHashSet<String> equipment = new LinkedHashSet<>();
+                    for (String item : value(amenities).split(",")) if (!item.trim().isEmpty()) equipment.add(item.trim());
+                    attributes.put("rooms", rooms).put("guestCapacity", capacity).put("amenities", new JSONArray(equipment));
+                } else {
+                    double surface = new BigDecimal(value(primary).replace(',', '.')).doubleValue();
+                    if (surface <= 0 || !Double.isFinite(surface) || value(secondary).isEmpty()) throw new IllegalArgumentException();
+                    attributes.put(unit != null && unit.getSelectedItemPosition() == 1 ? "areaHectares" : "areaM2", surface)
+                        .put(farmland ? "farmingType" : "usage", value(secondary))
+                        .put(farmland ? "irrigation" : "buildability", CHOICES[choice.getSelectedItemPosition()]);
+                }
+                long millimes = new BigDecimal(value(amount).replace(',', '.')).movePointRight(3).longValueExact();
+                if (millimes <= 0 || value(title).isEmpty() || value(description).isEmpty()) throw new IllegalArgumentException();
+                JSONObject payload = new JSONObject().put("title", value(title)).put("description", value(description))
+                    .put("priceMillimes", millimes).put("communeId", communes.get(commune.getSelectedItemPosition()).optString("id"))
+                    .put("attributes", attributes);
+                run(() -> api.call("PATCH", draftPath(), payload, etag), result -> {
+                    acceptTag(result);
+                    JSONObject phone = result.body.optJSONObject("phone");
+                    if (phone != null && phone.optBoolean("verified")) {
+                        showReview(result.body);
+                    } else {
+                        showPhone();
+                    }
+                });
+            } catch (Exception error) {
+                status.setText("Vérifie les champs et saisis des valeurs positives.");
+            }
+        });
+    }
+
+    private void showPhone() {
+        screen("Vérification du téléphone");
+        button("Retour à la recherche", this::showSearch);
+        text(content, "Utilise un numéro fictif dans ce parcours de démonstration.", 16);
+        EditText phone = field("Téléphone tunisien · 8 chiffres", InputType.TYPE_CLASS_PHONE, draftPhone);
+        addStatus();
+        button("Recevoir un code", () -> {
+            if (busy) return;
+            String number = value(phone).replace(" ", "");
+            if (number.startsWith("+216")) number = number.substring(4);
+            if (!number.matches("[0-9]{8}")) {
+                status.setText("Saisis huit chiffres après +216.");
+                return;
+            }
+            draftPhone = number;
+            String normalized = "+216" + number;
+            run(() -> api.call("PUT", draftPath() + "/phone", new JSONObject().put("phone", normalized), etag),
+                updated -> {
+                    acceptTag(updated);
+                    requestCode();
+                });
+        });
+    }
+
+    private void requestCode() {
+        run(() -> api.call("POST", draftPath() + "/sms-challenges", new JSONObject(), etag), challenge -> {
+            acceptTag(challenge);
+            challengeId = challenge.body.optString("challengeId");
+            showCode(challenge.body.optString("maskedPhone"));
+        });
+    }
+
+    private void showCode(String maskedPhone) {
+        screen("Code SMS");
+        text(content, maskedPhone, 16);
+        text(content, "Code de démonstration · 123456", 16);
+        EditText code = field("Code à 6 chiffres", InputType.TYPE_CLASS_NUMBER, "");
+        code.setAutofillHints("smsOTPCode");
+        addStatus();
+        button("Vérifier", () -> {
+            String entered = value(code);
+            if (!entered.matches("[0-9]{6}")) {
+                status.setText("Saisis un code à six chiffres.");
+                return;
+            }
+            run(() -> api.call("POST", draftPath() + "/sms-challenges/" + Uri.encode(challengeId) + "/verify",
+                new JSONObject().put("code", entered), etag), verified -> {
+                acceptTag(verified);
+                showReview(verified.body);
+            });
+        });
+        button("Renvoyer le code", this::requestCode);
+        button("Modifier le numéro", this::showPhone);
+    }
+
+    private void showReview(JSONObject draft) {
+        screen("Aperçu de l’annonce");
+        text(content, draft.optString("title"), 22);
+        text(content, price(draft), 18);
+        text(content, draft.optString("description"), 16);
+        showAttributes(draft);
+        JSONObject commune = draft.optJSONObject("commune");
+        if (commune != null) text(content, commune.optString("name"), 16);
+        text(content, "Téléphone vérifié", 16);
+        addStatus();
+        button("Soumettre à la modération", () -> run(
+            () -> api.call("POST", draftPath() + "/submit", new JSONObject(), etag), submitted -> {
+                draftId = null;
+                draftCategory = null;
+                draftPhone = null;
+                challengeId = null;
+                etag = null;
+                screen("Annonce en modération");
+                text(content, "Tu pourras retrouver cette annonce dans la recherche après son approbation.", 16);
+                button("Retour à la recherche", this::showSearch);
+            }));
+        button("Retour à la recherche", this::showSearch);
+    }
+
+    private String draftPath() {
+        return "/me/listings/" + Uri.encode(draftId);
+    }
+
+    private void acceptTag(Api.Result result) {
+        if (result.etag != null) etag = result.etag;
+    }
+
+    private interface Request<T> {
+        T load() throws Exception;
+    }
+
+    private interface Complete<T> {
+        void receive(T result);
+    }
+
+    private <T> void run(Request<T> request, Complete<T> complete) {
+        if (busy) return;
+        busy = true;
+        status.setText("Chargement…");
+        executor.execute(() -> {
+            try {
+                T result = request.load();
+                runOnUiThread(() -> {
+                    if (isDestroyed()) return;
+                    busy = false;
+                    status.setText("");
+                    complete.receive(result);
+                });
+            } catch (Exception error) {
+                runOnUiThread(() -> {
+                    if (isDestroyed()) return;
+                    busy = false;
+                    String message = error.getLocalizedMessage();
+                    status.setText(message == null ? "Service indisponible. Réessaie." : message);
+                });
+            }
+        });
+    }
+
+    private void screen(String title) {
+        scroll = new ScrollView(this);
+        screenContent(title);
+        scroll.addView(content);
+        setContentView(scroll);
+    }
+
+    private void screenContent(String title) {
+        content = new LinearLayout(this);
+        content.setOrientation(LinearLayout.VERTICAL);
+        int padding = Math.round(20 * getResources().getDisplayMetrics().density);
+        content.setPadding(padding, padding, padding, padding);
+        content.setBackgroundColor(Color.rgb(250, 247, 241));
+        text(content, title, 26).setAccessibilityHeading(true);
+    }
+
+    private void addStatus() {
+        status = text(content, "", 16);
+        status.setTag("status");
+        status.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
+    }
+
+    private TextView text(LinearLayout parent, String value, int size) {
+        TextView view = new TextView(this);
+        view.setText(value);
+        view.setTextColor(Color.rgb(28, 51, 45));
+        view.setTextSize(size);
+        parent.addView(view);
+        return view;
+    }
+
+    private Button button(String label, Runnable action) {
+        Button button = new Button(this);
+        button.setAllCaps(false);
+        button.setText(label);
+        button.setOnClickListener(view -> {
+            if (!busy) action.run();
+        });
+        content.addView(button);
+        return button;
+    }
+
+    private EditText field(String label, int type, String initial) {
+        TextView title = text(content, label, 16);
+        EditText field = new EditText(this);
+        field.setId(View.generateViewId());
+        title.setLabelFor(field.getId());
+        field.setInputType(type);
+        field.setText(initial);
+        content.addView(field);
+        return field;
+    }
+
+    private Spinner select(String label, String[] choices) {
+        TextView title = text(content, label, 16);
+        Spinner spinner = new Spinner(this);
+        spinner.setId(View.generateViewId());
+        title.setLabelFor(spinner.getId());
+        ArrayAdapter<String> adapter = new ArrayAdapter<>(this, android.R.layout.simple_spinner_item, choices);
+        adapter.setDropDownViewResource(android.R.layout.simple_spinner_dropdown_item);
+        spinner.setAdapter(adapter);
+        content.addView(spinner);
+        return spinner;
+    }
+
+    private String[] communeNames(boolean all) {
+        ArrayList<String> names = new ArrayList<>();
+        if (all) names.add("Toutes les communes");
+        for (JSONObject commune : communes) names.add(commune.optString("name"));
+        return names.toArray(new String[0]);
+    }
+
+    private int decimalInput() {
+        return InputType.TYPE_CLASS_NUMBER | InputType.TYPE_NUMBER_FLAG_DECIMAL;
+    }
+
+    private String value(EditText input) {
+        return input.getText().toString().trim();
+    }
+
+    private String price(JSONObject item) {
+        NumberFormat format = NumberFormat.getNumberInstance(Locale.FRANCE);
+        format.setMaximumFractionDigits(3);
+        return format.format(BigDecimal.valueOf(item.optLong("priceMillimes"), 3)) + " DT";
+    }
+
+    private String categoryLabel(String key) {
+        for (int i = 0; i < CATEGORIES.length; i++) if (CATEGORIES[i].equals(key)) return LABELS[i];
+        return key;
+    }
+
+    private String choiceLabel(String key) {
+        for (int i = 0; i < CHOICES.length; i++) if (CHOICES[i].equals(key)) return CHOICE_LABELS[i];
+        return CHOICE_LABELS[2];
+    }
+}

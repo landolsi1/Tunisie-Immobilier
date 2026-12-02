@@ -1,0 +1,88 @@
+import assert from 'node:assert/strict';
+import { spawn } from 'node:child_process';
+import { mkdtemp, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { once } from 'node:events';
+import test from 'node:test';
+
+test('publication modérée, droits, audit, retrait et stockage durable', async t => {
+  const folder = await mkdtemp(join(tmpdir(), 'tunisie-integration-'));
+  let child;
+  async function stop() {
+    if (child.exitCode !== null || child.signalCode !== null) return;
+    const exited = once(child, 'exit');
+    child.kill();
+    await exited;
+  }
+  t.after(async () => { await stop(); await rm(folder, { recursive: true, force: true }); });
+  async function start() {
+    child = spawn(process.execPath, [new URL('./index.mjs', import.meta.url).pathname], {
+      env: { ...process.env, HOST: '127.0.0.1', PORT: '0', DB_PATH: join(folder, 'test.sqlite') },
+      stdio: ['ignore','pipe','inherit'],
+    });
+    const port = await new Promise((resolve, reject) => {
+      child.stdout.once('data', data => resolve(String(data).match(/Listening on (\d+)/)?.[1]));
+      child.once('error', reject);
+      child.once('exit', code => reject(new Error('Serveur arrêté : ' + code)));
+    });
+    assert.ok(port);
+    return 'http://127.0.0.1:' + port + '/v1';
+  }
+  let api = await start();
+  async function call(path, status, { role, etag, body, method = body === undefined ? 'GET' : 'POST', key } = {}) {
+    const headers = {};
+    if (role) headers.Authorization = 'Bearer dev-' + role;
+    if (etag) headers['If-Match'] = etag;
+    if (key) headers['Idempotency-Key'] = key;
+    if (body !== undefined) headers['Content-Type'] = 'application/json';
+    const response = await fetch(api + path,{ method, headers, body: body === undefined ? undefined : JSON.stringify(body) });
+    const data = await response.json();
+    assert.equal(response.status,status,method + ' ' + path + ' · ' + JSON.stringify(data));
+    return { data, etag:response.headers.get('etag') };
+  }
+  const personal = { role:'particulier' }, admin = { role:'admin' };
+  const draft = await call('/me/listings',201,{ ...personal, body:{ category:'agricultural_land' }, key:'draft-1' });
+  assert.equal((await call('/me/listings',201,{ ...personal, body:{ category:'agricultural_land' }, key:'draft-1' })).data.id,draft.data.id);
+  const own = '/me/listings/' + draft.data.id, publicPath = '/listings/' + draft.data.id, mod = '/admin/listings/' + draft.data.id;
+  await call(own,404,{ role:'pro' });
+  await call('/me/listings/l_terrain',404,{ role:'revoque' });
+  await call('/me/listings/l_terrain',200,{ role:'pro' });
+  await call('/me/listings/l_terrain/extra',404,{ role:'pro' });
+  await call('/admin/listings/l_terrain/transitions/extra',404,admin);
+  await call('/listings/l_terrain/extra',404);
+  await call(mod,403,personal);
+  await call(publicPath,404);
+  await call(own + '/submit',409,{ ...personal, etag:draft.etag, body:{} });
+  const details = await call(own,200,{ ...personal, etag:draft.etag, method:'PATCH', body:{ title:'Parcelle fictive', description:'Terrain de démo', communeId:'c_testour', priceMillimes:80000000, attributes:{ areaHectares:2, farmingType:'Oliveraie', irrigation:'yes' } } });
+  assert.equal(details.data.attributes.areaM2,20000);
+  const phone = await call(own + '/phone',200,{ ...personal, etag:details.etag, method:'PUT', body:{ phone:'+21600000001' } });
+  const code = await call(own + '/sms-challenges',202,{ ...personal, etag:phone.etag, body:{} });
+  await call(own + '/sms-challenges',429,{ ...personal, etag:phone.etag, body:{} });
+  const verify = own + '/sms-challenges/' + code.data.challengeId + '/verify';
+  await call(verify,422,{ ...personal, etag:phone.etag, body:{ code:'000000' } });
+  const confirmed = await call(verify,200,{ ...personal, etag:phone.etag, body:{ code:'123456' } });
+  assert.equal(confirmed.data.phone.verified,true);
+  await call(verify,409,{ ...personal, etag:confirmed.etag, body:{ code:'123456' } });
+  const pending = await call(own + '/submit',200,{ ...personal, etag:confirmed.etag, body:{} });
+  assert.equal(pending.data.status,'pending');
+  assert.ok((await call('/admin/listings?status=pending',200,admin)).data.items.some(item => item.id === draft.data.id));
+  const review = await call(mod,200,admin);
+  const published = await call(mod + '/decisions',200,{ ...admin, etag:review.etag, body:{ decision:'approve' } });
+  await call(mod + '/decisions',412,{ ...admin, etag:review.etag, body:{ decision:'refuse', reason:'Motif de test' } });
+  const viewed = await call(publicPath,200);
+  assert.equal(viewed.data.map.precision,'commune');
+  assert.equal('phone' in viewed.data,false);
+  const list = await call('/listings?category=agricultural_land&communeId=c_testour&irrigation=yes',200);
+  assert.deepEqual(list.data.items.map(item => item.id),[draft.data.id]);
+  const changed = await call(own + '/phone',200,{ ...personal, etag:published.etag, method:'PUT', body:{ phone:'+21600000002' } });
+  assert.equal(changed.data.status,'withdrawn');
+  assert.equal(changed.data.phone.verified,false);
+  await call(publicPath,404);
+  await call(own + '/submit',409,{ ...personal, etag:changed.etag, body:{} });
+  await stop();
+  api = await start();
+  await call(publicPath,404);
+  const audit = await call(mod + '/transitions',200,admin);
+  assert.deepEqual(audit.data.items.map(item => item.newStatus),['withdrawn','published','pending']);
+});

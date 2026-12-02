@@ -1,0 +1,15 @@
+plugins {
+    id 'com.android.application'
+}
+android {
+    namespace 'tn.immobilier'
+    compileSdk 35
+
+    defaultConfig {
+        applicationId 'tn.immobilier'
+        minSdk 28
+        targetSdk 34
+        versionCode 1
+        versionName '0.1'
+    }
+}

@@ -1,0 +1,430 @@
+const main = document.querySelector('#content');
+const categoryLabels = {land: 'Terrain', agricultural_land: 'Terrain agricole', guesthouse: 'Maison d’hôtes'};
+const statusLabels = {draft:'Brouillon', pending:'En modération', published:'Publiée', refused:'Refusée', withdrawn:'Retirée'};
+const choices = {unknown:'Inconnue', yes:'Oui', no:'Non'};
+const tokens = {person:'dev-particulier', pro:'dev-pro', admin:'dev-admin'};
+const proOrganization = 'org_demo';
+const prices = new Intl.NumberFormat('fr-TN', {style:'currency', currency:'TND', maximumFractionDigits:3});
+const searchState = new URLSearchParams();
+let screen = 0;
+let communes;
+let enrollment;
+let submitterRole = 'person';
+
+function escape(value) {
+  return String(value ?? '').replace(/[&<>"']/g, char => ({'&':'&amp;', '<':'&lt;', '>':'&gt;', '"':'&quot;', "'":'&#39;'}[char]));
+}
+function options(labels, selected = '', blank) {
+  return (blank ? `<option value="">${escape(blank)}</option>` : '') + Object.entries(labels).map(([key,label]) =>
+    `<option value="${escape(key)}" ${key === selected ? 'selected' : ''}>${escape(label)}</option>`).join('');
+}
+function route(path, query = {}) {
+  const values = new URLSearchParams(Object.entries(query).filter(([, value]) => value !== '' && value != null));
+  return values.size ? `${path}?${values}` : path;
+}
+async function api(path, {role, method = 'GET', body, etag} = {}) {
+  const headers = {Accept:'application/json'};
+  if (role) headers.Authorization = `Bearer ${tokens[role]}`;
+  if (etag) headers['If-Match'] = etag;
+  if (method === 'POST') headers['Idempotency-Key'] = Array.from(crypto.getRandomValues(new Uint8Array(16)), byte => byte.toString(16).padStart(2, '0')).join('');
+  if (body !== undefined) headers['Content-Type'] = 'application/json';
+  const response = await fetch('/v1' + path, {method, headers, body: body === undefined ? undefined : JSON.stringify(body)});
+  const data = await response.json();
+  if (!response.ok) {
+    const error = new Error(data.error?.message || 'La demande a échoué.');
+    error.code = data.error?.code;
+    error.status = response.status;
+    error.retryAfter = response.headers.get('Retry-After');
+    throw error;
+  }
+  return {data, etag:response.headers.get('ETag')};
+}
+function feedback(error) {
+  const messages = {
+    CHALLENGE_SUPERSEDED:'Ce code a été remplacé. Saisis le plus récent.',
+    SMS_CODE_EXPIRED:'Ce code a expiré. Demande un nouveau code.',
+    SMS_CODE_INVALID:'Le code saisi est incorrect.',
+    SMS_CODE_USED:'Ce code a déjà été utilisé. Demande un nouveau code.',
+    SMS_ATTEMPTS_EXHAUSTED:'Nombre d’essais atteint. Demande un nouveau code.',
+    SMS_RATE_LIMIT:'Trop de demandes de code. Réessaie après le délai indiqué.',
+    SMS_SERVICE_UNAVAILABLE:'Le service de vérification est indisponible. Réessaie plus tard.',
+    PHONE_VERIFICATION_REQUIRED:'Vérifie le téléphone avant de continuer.',
+    STALE_VERSION:'Cette annonce a changé. Recharge sa fiche avant de continuer.'
+  };
+  if (error.retryAfter && /^\d+$/.test(error.retryAfter)) {
+    return `${messages[error.code] || error.message} Délai restant : ${error.retryAfter} s.`;
+  }
+  return messages[error.code] || error.message;
+}
+function action(form, handler) {
+  form.addEventListener('submit', async event => {
+    event.preventDefault();
+    const status = form.querySelector('[role="alert"]');
+    const buttons = [...form.querySelectorAll('button')];
+    if (status) status.textContent = '';
+    buttons.forEach(button => button.disabled = true);
+    try { await handler(new FormData(form), event.submitter); }
+    catch (error) { if (status) {status.textContent = feedback(error); status.focus();} }
+    finally { buttons.forEach(button => button.disabled = false); }
+  });
+}
+function notice() {
+  return '<p class="error" role="alert" tabindex="-1"></p>';
+}
+function setView(html, focus = true) {
+  main.innerHTML = html;
+  if (focus) main.querySelector('h1')?.focus();
+}
+function hero(title, copy = '') {
+  return `<section class="hero"><h1 tabindex="-1">${escape(title)}</h1>${copy ? `<p>${escape(copy)}</p>` : ''}</section>`;
+}
+async function communeList() {
+  if (!communes) communes = (await api('/communes?limit=100')).data.items;
+  return Object.fromEntries(communes.map(item => [item.id, `${item.name} · ${item.governorate}`]));
+}
+function image(item, detail = false) {
+  const url = item.photos?.[0];
+  if (typeof url !== 'string' || !/^https?:\/\/|^\/(?!\/)/i.test(url)) return '';
+  return `<img ${detail ? 'class="photo"' : ''} src="${escape(url)}" alt="">`;
+}
+function locationText(item) {
+  return item.commune?.name || 'Commune à renseigner';
+}
+function price(item) {
+  return item.priceMillimes == null ? '' : prices.format(item.priceMillimes / 1000);
+}
+function details(item) {
+  const values = item.attributes || {};
+  if (item.category === 'guesthouse') return [values.rooms != null && `${values.rooms} chambres`, values.guestCapacity != null && `${values.guestCapacity} personnes`, values.amenities?.join(', ')].filter(Boolean).join(' · ');
+  return [values.areaM2 != null && `${values.areaM2} m²`, values.usage || values.farmingType, values.buildability && `Constructibilité : ${choices[values.buildability]}`, values.irrigation && `Irrigation : ${choices[values.irrigation]}`].filter(Boolean).join(' · ');
+}
+function listingCard(item) {
+  return `<article class="card">${image(item)}<p class="pill">${escape(categoryLabels[item.category])}</p><h2>${escape(item.title)}</h2><p><strong>${escape(price(item))}</strong> · ${escape(locationText(item))}</p><p class="muted">${escape(details(item))}</p><a class="button secondary" href="#fiche/${encodeURIComponent(item.id)}" aria-label="Voir la fiche de ${escape(item.title)}">Voir la fiche</a></article>`;
+}
+async function search() {
+  const scope = screen;
+  const labels = await communeList();
+  if (scope !== screen) return;
+  setView(`${hero('Trouvez votre bien en Tunisie', 'Terrains, terrains agricoles et maisons d’hôtes.')}
+    <form class="panel" id="search"><div class="grid">
+      <label>Commune<select name="communeId">${options(labels, searchState.get('communeId'), 'Toutes les communes')}</select></label>
+      <label>Catégorie<select name="category">${options(categoryLabels, searchState.get('category'), 'Toutes les catégories')}</select></label>
+      <label>Prix maximum en DT<input name="max" type="number" min="0" step=".001" value="${escape(searchState.get('max'))}"></label>
+      <label>Surface minimale en m²<input name="minAreaM2" type="number" min="0" value="${escape(searchState.get('minAreaM2'))}"></label>
+      <label data-filter="agricultural_land">Irrigation<select name="irrigation">${options(choices, searchState.get('irrigation'), 'Indifférente')}</select></label>
+      <label data-filter="guesthouse">Capacité minimale<input name="minGuestCapacity" type="number" min="1" value="${escape(searchState.get('minGuestCapacity'))}"></label>
+      <label>Tri<select name="sort">${options({default:'Plus récentes',price_asc:'Prix croissant',price_desc:'Prix décroissant'}, searchState.get('sort'))}</select></label>
+    </div>${notice()}<div class="row"><button>Rechercher</button><button type="button" class="secondary" id="reset">Effacer les filtres</button></div></form>
+    <p id="result-count" aria-live="polite"></p><div id="results" class="grid"></div><p><button class="secondary" id="more" hidden>Charger les suivantes</button></p>`);
+  const form = main.querySelector('#search');
+  const more = main.querySelector('#more');
+  let cursor;
+  let request = 0;
+  function showFilters() {
+    form.querySelectorAll('[data-filter]').forEach(label => {
+      label.hidden = label.dataset.filter !== form.elements.category.value;
+      label.querySelector('input,select').disabled = label.hidden;
+    });
+  }
+  async function load(append = false) {
+    const latest = ++request;
+    const params = Object.fromEntries(searchState);
+    const {max, sort, ...filters} = params;
+    const {data} = await api(route('/listings', {...filters, sort:sort === 'default' ? '' : sort, maxPriceMillimes:max ? Math.round(Number(max)*1000) : '', cursor:append ? cursor : ''}));
+    if (latest !== request || scope !== screen) return;
+    cursor = data.nextCursor;
+    const results = main.querySelector('#results');
+    const html = data.items.map(listingCard).join('');
+    if (append) results.insertAdjacentHTML('beforeend', html);
+    else results.innerHTML = html || '<p>Aucune annonce ne correspond aux filtres.</p>';
+    const count = results.querySelectorAll('article').length;
+    main.querySelector('#result-count').textContent = `${count} annonce${count === 1 ? '' : 's'} affichée${count === 1 ? '' : 's'}`;
+    more.hidden = !cursor;
+  }
+  form.elements.category.onchange = showFilters;
+  showFilters();
+  action(form, async data => {
+    [...searchState.keys()].forEach(key => searchState.delete(key));
+    for (const [key,value] of data) if (value) searchState.set(key,value);
+    await load();
+  });
+  main.querySelector('#reset').onclick = () => {
+    for (const name of ['communeId','category','max','minAreaM2','irrigation','minGuestCapacity']) form.elements[name].value = '';
+    form.elements.sort.value = 'default';
+    showFilters();
+    form.requestSubmit();
+  };
+  more.onclick = async () => {
+    more.disabled = true;
+    try { await load(true); }
+    catch (error) { form.querySelector('[role="alert"]').textContent = feedback(error); }
+    finally { more.disabled = false; }
+  };
+  await load();
+}
+async function publicDetail(id) {
+  const scope = screen;
+  const {data:item} = await api(`/listings/${encodeURIComponent(id)}`);
+  if (scope !== screen) return;
+  const place = escape(locationText(item));
+  const map = item.map;
+  const hasMap = map?.precision === 'commune' && Number.isFinite(map.latitude) && Number.isFinite(map.longitude);
+  setView(`<article class="panel"><p><a href="#recherche">← Retour aux résultats</a></p><p class="pill">${escape(categoryLabels[item.category])}</p><h1 tabindex="-1">${escape(item.title)}</h1><p><strong>${escape(price(item))}</strong> · ${place}</p>${image(item,true)}<h2>Caractéristiques</h2><p>${escape(details(item))}</p><p>${escape(item.description)}</p><h2>Localisation</h2><p>${place} · Localisation approximative à la commune</p><div class="map" id="map">${hasMap ? '<button id="load-map">Afficher la carte</button>' : '<p>Carte indisponible pour cette commune.</p>'}</div></article>`);
+  const button = main.querySelector('#load-map');
+  if (button) button.onclick = () => {
+    const {latitude: lat, longitude: lon} = map;
+    const bbox = [lon-.035,lat-.025,lon+.035,lat+.025].join(',');
+    const source = route('https://www.openstreetmap.org/export/embed.html', {bbox, layer:'mapnik', marker:`${lat},${lon}`});
+    main.querySelector('#map').innerHTML = `<iframe title="Carte de la commune" referrerpolicy="no-referrer" src="${escape(source)}"></iframe><p><a href="${escape(route('https://www.openstreetmap.org/', {mlat:lat, mlon:lon}))}#map=13/${lat}/${lon}">Ouvrir la carte dans OpenStreetMap</a></p>`;
+  };
+}
+function field(name, label, value = '', type = 'text', rules = '') {
+  return `<label>${label}<input name="${name}" type="${type}" value="${escape(value)}" ${rules}></label>`;
+}
+function pick(name, label, labels, selected, blank) {
+  return `<label>${label}<select name="${name}" required>${options(labels, selected, blank)}</select></label>`;
+}
+function dataFields(item, labels) {
+  const values = item.attributes || {};
+  const area = field('areaM2','Surface en m²',values.areaM2,'number','min="0.01" step=".01" required');
+  const land = area + field('usage','Usage',values.usage,'text','required') + pick('buildability','Constructibilité',choices,values.buildability);
+  const agricultural = field('area','Surface',values.areaM2,'number','min="0.01" step=".01" required') + pick('unit','Unité de surface',{m2:'m²',ha:'ha'}, 'm2') + field('farmingType','Type d’exploitation',values.farmingType,'text','required') + pick('irrigation','Irrigation',choices,values.irrigation);
+  const guesthouse = field('rooms','Chambres',values.rooms,'number','min="1" required') + field('guestCapacity','Capacité d’accueil',values.guestCapacity,'number','min="1" required') + field('amenities','Équipements séparés par des virgules',values.amenities?.join(', '));
+  return `<div class="grid">${field('title','Titre',item.title,'text','required')}${field('price','Prix en DT',item.priceMillimes == null ? '' : item.priceMillimes / 1000,'number','min="0.001" step=".001" required')}${pick('communeId','Commune',labels,item.commune?.id,'Choisir une commune')}${({land, agricultural_land:agricultural, guesthouse})[item.category]}</div><label>Description<textarea name="description" required>${escape(item.description)}</textarea></label>`;
+}
+function businessData(data, category) {
+  const attributes = {
+    land: () => ({areaM2:Number(data.get('areaM2')), usage:data.get('usage').trim(), buildability:data.get('buildability')}),
+    agricultural_land: () => ({[data.get('unit') === 'ha' ? 'areaHectares' : 'areaM2']:Number(data.get('area')), farmingType:data.get('farmingType').trim(), irrigation:data.get('irrigation')}),
+    guesthouse: () => ({rooms:Number(data.get('rooms')), guestCapacity:Number(data.get('guestCapacity')), amenities:[...new Set(data.get('amenities').split(',').map(value => value.trim()).filter(Boolean))]})
+  };
+  return {title:data.get('title').trim(), description:data.get('description').trim(), priceMillimes:Math.round(Number(data.get('price'))*1000), communeId:data.get('communeId'), attributes:attributes[category]()};
+}
+function ownerRole(kind) {
+  return kind === 'pro' ? 'pro' : 'person';
+}
+function ownerHome(role) {
+  return role === 'pro' ? '#espace-pro' : '#mes-annonces';
+}
+async function ownerRecord(id, role) {
+  return api(`/me/listings/${encodeURIComponent(id)}`, {role});
+}
+function depositPanel(title, body) {
+  setView(`<section class="panel"><h1 tabindex="-1">${escape(title)}</h1>${body}</section>`);
+}
+async function startDeposit() {
+  depositPanel('Déposer une annonce', `<form id="deposit">${pick('role','Déposer en tant que',{person:'Particulier',pro:'Professionnel'}, submitterRole)}${pick('category','Catégorie',categoryLabels,'land')}${notice()}<button>Continuer</button></form>`);
+  action(main.querySelector('form'), async data => {
+    const role = ownerRole(data.get('role'));
+    const body = {category:data.get('category')};
+    if (role === 'pro') body.organizationId = proOrganization;
+    const record = await api('/me/listings',{role, method:'POST', body});
+    enrollment = {id:record.data.id, role};
+    location.hash = `#modifier/${role}/${encodeURIComponent(record.data.id)}`;
+  });
+}
+async function editDeposit(role, id, modifyPhone = false) {
+  const scope = screen;
+  const [record, labels] = await Promise.all([ownerRecord(id, role), communeList()]);
+  if (scope !== screen) return;
+  const item = record.data;
+  if (modifyPhone || ['published','pending'].includes(item.status)) {
+    phoneStep(record, role);
+    return;
+  }
+  depositPanel('Informations de l’annonce', `<p class="pill">${escape(categoryLabels[item.category])}</p><form>${dataFields(item, labels)}${notice()}<button>Continuer</button></form>`);
+  action(main.querySelector('form'), async data => {
+    const updated = await api(`/me/listings/${encodeURIComponent(id)}`, {method:'PATCH', role, etag:record.etag, body:businessData(data,item.category)});
+    if (scope === screen) phoneStep(updated,role);
+  });
+}
+function phoneStep(record, role, phone = '') {
+  const scope = screen;
+  const id = encodeURIComponent(record.data.id);
+  const base = `/me/listings/${id}`;
+  const willWithdraw = ['published','pending'].includes(record.data.status);
+  depositPanel('Vérifier le téléphone', `${willWithdraw ? '<p>Enregistrer un nouveau numéro retire temporairement l’annonce. Vérifie-le, puis soumets à nouveau l’annonce.</p>' : ''}
+    ${record.data.phone?.masked ? `<p>Numéro enregistré : ${escape(record.data.phone.masked)}</p>` : ''}
+    <form>${field('phone','Téléphone (+216)',phone,'tel','inputmode="numeric" pattern="[0-9]{8}" placeholder="8 chiffres" required')}${notice()}<button>Recevoir le code</button></form>
+    ${record.data.phone?.verified && !willWithdraw ? '<p><button class="secondary" id="keep-phone">Continuer avec le numéro vérifié</button></p>' : ''}`);
+  const keep = main.querySelector('#keep-phone');
+  if (keep) keep.onclick = () => previewStep(record, role);
+  action(main.querySelector('form'), async data => {
+    const number = data.get('phone');
+    const updated = await api(`${base}/phone`, {method:'PUT', role, etag:record.etag, body:{phone:`+216${number}`}});
+    if (scope !== screen) return;
+    if (updated.data.status === record.data.status && willWithdraw) {
+      phoneStep(updated,role);
+      main.querySelector('[role="alert"]').textContent = 'Ce numéro est déjà associé à l’annonce.';
+      return;
+    }
+    try { await sendChallenge(updated,role); }
+    catch (error) {
+      if (scope !== screen) return;
+      phoneStep(updated,role,number);
+      const status = main.querySelector('[role="alert"]');
+      status.textContent = feedback(error);
+      status.focus();
+    }
+  });
+}
+async function sendChallenge(record, role) {
+  const scope = screen;
+  const base = `/me/listings/${encodeURIComponent(record.data.id)}`;
+  const {data:challenge} = await api(`${base}/sms-challenges`,{method:'POST', role, etag:record.etag});
+  const current = await ownerRecord(record.data.id,role);
+  if (scope === screen) codeStep(current,challenge,role);
+}
+function codeStep(record, challenge, role) {
+  const scope = screen;
+  const base = `/me/listings/${encodeURIComponent(record.data.id)}`;
+  depositPanel('Vérifier le code SMS', `<p>Numéro : ${escape(challenge.maskedPhone)}</p><p class="muted">Démonstration · code 123456</p>
+  <form>${field('code','Code SMS','','text','inputmode="numeric" autocomplete="one-time-code" pattern="[0-9]{6}" required')}${notice()}<div class="row"><button>Vérifier</button><button type="button" class="secondary" id="resend">Renvoyer le code</button><button type="button" class="secondary" id="edit-phone">Modifier le numéro</button></div></form>`);
+  const form = main.querySelector('form');
+  const resend = main.querySelector('#resend');
+  resend.onclick = async () => {
+    const status = form.querySelector('[role="alert"]');
+    const seconds = Math.ceil((new Date(challenge.resendAt).getTime() - Date.now())/1000);
+    if (seconds > 0) { status.textContent = `Tu peux demander un nouveau code dans ${seconds} s.`; return; }
+    resend.disabled = true;
+    try { await sendChallenge(await ownerRecord(record.data.id,role),role); }
+    catch (error) { status.textContent = feedback(error); }
+    finally { resend.disabled = false; }
+  };
+  main.querySelector('#edit-phone').onclick = () => phoneStep(record,role);
+  action(form, async data => {
+    const current = await ownerRecord(record.data.id,role);
+    const verified = await api(`${base}/sms-challenges/${encodeURIComponent(challenge.challengeId)}/verify`, {method:'POST', role, etag:current.etag, body:{code:data.get('code')}});
+    if (scope === screen) previewStep(verified.etag ? verified : await ownerRecord(record.data.id,role), role);
+  });
+}
+function previewStep(record, role) {
+  const scope = screen;
+  const item = record.data;
+  depositPanel('Aperçu de l’annonce', `<h2>${escape(item.title)}</h2><p>${escape(categoryLabels[item.category])} · ${escape(locationText(item))} · ${escape(price(item))}</p><p>${escape(details(item))}</p><p>${escape(item.description)}</p><p class="pill">Numéro vérifié</p><form>${notice()}<button>Soumettre à la modération</button></form>`);
+  action(main.querySelector('form'), async () => {
+    await api(`/me/listings/${encodeURIComponent(item.id)}/submit`, {method:'POST', role, etag:record.etag});
+    if (scope !== screen) return;
+    enrollment = null;
+    depositPanel('Annonce en modération', `<p>Tu peux suivre la décision depuis ton espace.</p><a class="button" href="${ownerHome(role)}">Consulter mes annonces</a>`);
+  });
+}
+async function ownerList(role) {
+  const scope = screen;
+  const title = role === 'pro' ? 'Espace professionnel' : 'Mes annonces';
+  setView(`${hero(title, role === 'pro' ? 'Organisation de démonstration' : '')}<form class="panel"><div class="row"><a class="button" id="new-listing" href="#deposer">Nouvelle annonce</a><label>État<select name="status">${options(statusLabels,'','Tous les états')}</select></label></div>${notice()}</form><div id="owners"></div><button id="owner-more" class="secondary" hidden>Charger les suivantes</button>`);
+  const form = main.querySelector('form');
+  const more = main.querySelector('#owner-more');
+  let cursor;
+  let request = 0;
+  async function load(append = false) {
+    const latest = ++request;
+    const {data} = await api(route('/me/listings',{organizationId:role === 'pro' ? proOrganization : '', status:form.elements.status.value, cursor:append ? cursor : ''}),{role});
+    if (scope !== screen || latest !== request) return;
+    cursor = data.nextCursor;
+    more.hidden = !cursor;
+    const html = data.items.map(item => {
+      const writable = ['draft','refused','withdrawn'].includes(item.status);
+      const active = ['pending','published'].includes(item.status);
+      const id = encodeURIComponent(item.id);
+      return `<article class="panel"><p class="pill">${escape(statusLabels[item.status])}</p><h2>${escape(item.title || 'Annonce sans titre')}</h2>${item.lastRefusalReason ? `<p>Motif du refus : ${escape(item.lastRefusalReason)}</p>` : ''}
+        <div class="row">${writable ? `<a class="button" href="#modifier/${role}/${id}">${item.status === 'refused' ? 'Corriger cette annonce' : 'Reprendre le dépôt'}</a>` : ''}
+        ${active ? `<a class="button secondary" href="#telephone/${role}/${id}">Modifier le téléphone</a><form data-withdraw="${id}">${notice()}<button class="secondary">Retirer</button></form>` : ''}</div></article>`;
+    }).join('');
+    const results = main.querySelector('#owners');
+    if (append) results.insertAdjacentHTML('beforeend',html);
+    else results.innerHTML = html || '<p>Aucune annonce dans cet état.</p>';
+    results.querySelectorAll('form[data-withdraw]:not([data-bound])').forEach(itemForm => {
+      itemForm.dataset.bound = 'true';
+      action(itemForm, async () => {
+        if (!window.confirm('Retirer cette annonce ?')) return;
+        const id = decodeURIComponent(itemForm.dataset.withdraw);
+        const current = await ownerRecord(id,role);
+        await api(`/me/listings/${encodeURIComponent(id)}/withdraw`,{method:'POST', role, etag:current.etag});
+        await load();
+      });
+    });
+  }
+  function showError(error) { form.querySelector('[role="alert"]').textContent = feedback(error); }
+  form.elements.status.onchange = () => load().catch(showError);
+  more.onclick = () => load(true).catch(showError);
+  main.querySelector('#new-listing').onclick = () => {submitterRole = role; enrollment = null;};
+  await load();
+}
+async function moderation() {
+  const scope = screen;
+  setView(`${hero('Modération')}<form class="panel"><label>État<select name="status">${options(statusLabels,'pending')}</select></label>${notice()}</form><div id="queue"></div><button class="secondary" id="admin-more" hidden>Charger les suivantes</button>`);
+  const form = main.querySelector('form');
+  const more = main.querySelector('#admin-more');
+  let cursor;
+  let request = 0;
+  async function load(append = false) {
+    const latest = ++request;
+    const {data} = await api(route('/admin/listings',{status:form.elements.status.value, cursor:append ? cursor : ''}),{role:'admin'});
+    if (scope !== screen || latest !== request) return;
+    cursor = data.nextCursor;
+    more.hidden = !cursor;
+    const queue = main.querySelector('#queue');
+    const html = data.items.map(item => `<article class="panel"><p class="pill">${escape(statusLabels[item.status])}</p><h2>${escape(item.title || 'Annonce sans titre')}</h2><p>${escape(categoryLabels[item.category])} · ${escape(locationText(item))}</p><a class="button secondary" href="#examen/${encodeURIComponent(item.id)}">Examiner</a></article>`).join('');
+    if (append) queue.insertAdjacentHTML('beforeend',html);
+    else queue.innerHTML = html || '<p>Aucune annonce dans cette file.</p>';
+  }
+  function showError(error) { form.querySelector('[role="alert"]').textContent = feedback(error); }
+  form.elements.status.onchange = () => load().catch(showError);
+  more.onclick = () => load(true).catch(showError);
+  await load();
+}
+async function moderate(id) {
+  const scope = screen;
+  const base = `/admin/listings/${encodeURIComponent(id)}`;
+  const role = 'admin';
+  const [{data:item, etag}, {data:history}] = await Promise.all([api(base,{role}),api(`${base}/transitions`,{role})]);
+  if (scope !== screen) return;
+  const actions = item.status === 'pending' ? '<button value="approve">Approuver</button><button class="secondary" value="refuse">Refuser</button>' : item.status === 'published' ? '<button class="secondary" value="withdraw">Retirer</button>' : '';
+  setView(`<article class="panel"><p><a href="#moderation">← Retour à la file</a></p><p class="pill">${escape(statusLabels[item.status])}</p><h1 tabindex="-1">${escape(item.title || 'Annonce sans titre')}</h1><p>${escape(categoryLabels[item.category])} · ${escape(locationText(item))} · ${escape(price(item))}</p><p>${escape(details(item))}</p><p>${escape(item.description)}</p><p>Vérification SMS : ${item.phone?.verified ? 'confirmée' : 'absente'}</p>
+    ${actions ? `<form><label>Motif de refus ou de retrait<textarea name="reason"></textarea></label>${notice()}<div class="row">${actions}</div></form>` : ''}</article>
+    <section class="panel"><h2>Historique</h2>${history.items.length ? `<ol>${history.items.map(entry => `<li>${escape(entry.createdAt ?? entry.occurredAt ?? entry.timestamp ?? entry.at)} · ${escape(entry.actorId ?? entry.actor)} · ${escape(statusLabels[entry.oldStatus] ?? entry.oldStatus)} → ${escape(statusLabels[entry.newStatus] ?? entry.newStatus)}${entry.reason ? ` · ${escape(entry.reason)}` : ''}</li>`).join('')}</ol>` : '<p>Aucune transition enregistrée.</p>'}</section>`);
+  const form = main.querySelector('form');
+  if (form) action(form, async (data, button) => {
+    const decision = button?.value || 'approve';
+    const reason = data.get('reason').trim();
+    if (decision !== 'approve' && !reason) throw new Error('Indique le motif de la décision.');
+    await api(`${base}/decisions`,{method:'POST',role,etag,body:decision === 'approve' ? {decision} : {decision,reason}});
+    if (scope === screen) await moderate(id);
+  });
+}
+async function navigate() {
+  const scope = ++screen;
+  const path = location.hash.slice(1).split('/').map(segment => {
+    try { return decodeURIComponent(segment); } catch { return segment; }
+  });
+  const [page, role, id] = path;
+  const home = ({fiche:'recherche',modifier:role === 'pro' ? 'espace-pro' : 'mes-annonces',telephone:role === 'pro' ? 'espace-pro' : 'mes-annonces',examen:'moderation'})[page] || page || 'recherche';
+  for (const link of document.querySelectorAll('nav a')) {
+    if (link.hash === `#${home}`) link.setAttribute('aria-current','page');
+    else link.removeAttribute('aria-current');
+  }
+  setView('<p role="status">Chargement…</p>',false);
+  try {
+    if (page === 'fiche') await publicDetail(role);
+    else if (page === 'deposer') {
+      if (enrollment) await editDeposit(enrollment.role,enrollment.id);
+      else await startDeposit();
+    }
+    else if (page === 'modifier' || page === 'telephone') await editDeposit(ownerRole(role), id, page === 'telephone');
+    else if (page === 'mes-annonces' || page === 'espace-pro') await ownerList(page === 'espace-pro' ? 'pro' : 'person');
+    else if (page === 'moderation') await moderation();
+    else if (page === 'examen') await moderate(role);
+    else await search();
+  } catch (error) {
+    if (scope !== screen) return;
+    setView(`<section class="panel"><h1 tabindex="-1">Page indisponible</h1><p role="alert">${escape(feedback(error))}</p><button id="retry">Réessayer</button></section>`);
+    main.querySelector('#retry').onclick = navigate;
+  }
+}
+document.querySelector('.skip').onclick = event => {
+  event.preventDefault();
+  main.focus();
+};
+window.addEventListener('hashchange', navigate);
+navigate();

@@ -1,0 +1,379 @@
+import { createServer } from 'node:http';
+import { DatabaseSync } from 'node:sqlite';
+import { randomUUID } from 'node:crypto';
+import { readFile, realpath } from 'node:fs/promises';
+import { extname, resolve, sep } from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+const webRoot = fileURLToPath(new URL('../web/', import.meta.url)).replace(/\/$/, '');
+const db = new DatabaseSync(process.env.DB_PATH ?? fileURLToPath(new URL('tunisie.sqlite', import.meta.url)));
+db.exec(`
+  PRAGMA journal_mode = WAL;
+  PRAGMA busy_timeout = 5000;
+  CREATE TABLE IF NOT EXISTS listings (id TEXT PRIMARY KEY, data TEXT NOT NULL);
+  CREATE TABLE IF NOT EXISTS challenges (id TEXT PRIMARY KEY, listing_id TEXT NOT NULL, account TEXT NOT NULL, phone TEXT NOT NULL, version INTEGER NOT NULL, created INTEGER NOT NULL, attempts INTEGER NOT NULL DEFAULT 0, closed TEXT);
+  CREATE INDEX IF NOT EXISTS challenge_lookup ON challenges (listing_id, created);
+  CREATE TABLE IF NOT EXISTS transitions (listing_id TEXT NOT NULL, data TEXT NOT NULL);
+  CREATE TABLE IF NOT EXISTS metadata (key TEXT PRIMARY KEY);
+  CREATE TABLE IF NOT EXISTS replays (account TEXT NOT NULL, key TEXT NOT NULL, fingerprint TEXT NOT NULL, result TEXT NOT NULL, PRIMARY KEY(account,key));
+`);
+const now = () => new Date().toISOString();
+const categories = ['land','agricultural_land','guesthouse'];
+const communes = [
+  { id: 'c_tunis', name: 'Tunis', governorate: 'Tunis', latitude: 36.8065, longitude: 10.1815 },
+  { id: 'c_testour', name: 'Testour', governorate: 'Béja', latitude: 36.55, longitude: 9.44 },
+  { id: 'c_hammamet', name: 'Hammamet', governorate: 'Nabeul', latitude: 36.4, longitude: 10.62 },
+];
+const users = {
+  'dev-particulier': { id: 'particulier' },
+  'dev-pro': { id: 'pro', org: 'org_demo' },
+  'dev-admin': { id: 'admin', admin: true },
+  'dev-revoque': { id: 'revoque' },
+};
+const smsCode = '123456';
+const proofDuration = 24 * 60 * 60 * 1000;
+const save = (listing) => db.prepare('INSERT OR REPLACE INTO listings VALUES (?,?)').run(listing.id, JSON.stringify(listing));
+const load = (id) => {
+  const row = db.prepare('SELECT data FROM listings WHERE id=?').get(id);
+  return row && JSON.parse(row.data);
+};
+const all = () => db.prepare('SELECT data FROM listings').all().map(row => JSON.parse(row.data));
+function transaction(callback) {
+  db.exec('BEGIN IMMEDIATE');
+  try {
+    const value = callback();
+    db.exec('COMMIT');
+    return value;
+  } catch (error) {
+    db.exec(error.persist ? 'COMMIT' : 'ROLLBACK');
+    throw error;
+  }
+}
+function emptyListing(id, owner, organizationId, category) {
+  return { id, owner, organizationId, category, status: 'draft', title: '', description: '', priceMillimes: null, communeId: null, attributes: {}, phone: null, phoneVersion: 0, proofs: {}, submittedProof: null, version: 1, updatedAt: now(), submittedAt: null, publishedAt: null, lastRefusalReason: null };
+}
+transaction(() => {
+  if (!db.prepare('INSERT OR IGNORE INTO metadata VALUES (?)').run('fixtures-v1').changes) return;
+  const fixtures = [
+    ['l_terrain','land','Terrain à Tunis','c_tunis',180000000,{ areaM2: 540, usage: 'Résidentiel', buildability: 'yes' }],
+    ['l_agricole','agricultural_land','Oliveraie à Testour','c_testour',125000000,{ areaM2: 15000, farmingType: 'Oliveraie', irrigation: 'unknown' }],
+    ['l_hotes','guesthouse','Maison d’hôtes à Hammamet','c_hammamet',760000000,{ rooms: 6, guestCapacity: 14, amenities: ['Patio'] }],
+  ];
+  for (const [id,category,title,communeId,priceMillimes,attributes] of fixtures) {
+    const verifiedAt = Date.now();
+    save({ ...emptyListing(id, 'pro', 'org_demo', category), status: 'published', title, description: 'Annonce fictive de démonstration.', communeId, priceMillimes, attributes, phone: '+21600000000', phoneVersion: 1, proofs: { pro: verifiedAt }, submittedProof: { account: 'pro', version: 1, verifiedAt }, publishedAt: now(), submittedAt: now() });
+  }
+});
+function fail(status, code, message, fields, headers, persist = false) {
+  throw Object.assign(new Error(message ?? code), { status, code, fields, headers, persist });
+}
+function validate(field, message) { fail(422, 'VALIDATION_FAILED', 'Vérifiez les champs.', { [field]: message }); }
+const etag = (l) => `"${l.version}"`;
+const result = (value, status = 200, headers = {}) => ({ value, status, headers });
+const privateResult = (l, user, status = 200, headers = {}) => result(detail(l, user), status, { ETag: etag(l), ...headers });
+function proofValid(at) { return Number.isFinite(at) && Date.now() - at < proofDuration; }
+function detail(l, user) {
+  const commune = communes.find(item => item.id === l.communeId);
+  const publicInfo = { id: l.id, category: l.category, title: l.title, description: l.description, priceMillimes: l.priceMillimes, attributes: l.attributes, commune: commune ? { id: commune.id, name: commune.name, governorate: commune.governorate } : null, map: commune ? { precision: 'commune', latitude: commune.latitude, longitude: commune.longitude } : null, photos: [], publishedAt: l.publishedAt };
+  if (!user) return publicInfo;
+  return { ...publicInfo, communeId: l.communeId, status: l.status, organizationId: l.organizationId, submittedAt: l.submittedAt, updatedAt: l.updatedAt, phone: l.phone ? { masked: '+216 •• ••• ••' + l.phone.at(-1), verified: proofValid(user.admin ? l.submittedProof?.verifiedAt : l.proofs[user.id]) } : null, lastRefusalReason: l.lastRefusalReason };
+}
+function touch(l) { l.version++; l.updatedAt = now(); save(l); }
+function transition(l, status, actor, reason = null) {
+  const oldStatus = l.status;
+  l.status = status;
+  l.publishedAt = status === 'published' ? now() : null;
+  if (status === 'pending') l.submittedAt = now();
+  if (status === 'refused') l.lastRefusalReason = reason;
+  db.prepare('INSERT INTO transitions VALUES (?,?)').run(l.id, JSON.stringify({ actorId: actor, oldStatus, newStatus: status, reason, occurredAt: now() }));
+}
+function phone(input) {
+  const normalized = typeof input === 'string' ? input.replace(/[\s()-]/g, '') : '';
+  if (!/^\+216\d{8}$/.test(normalized)) validate('phone','TUNISIAN_PHONE_REQUIRED');
+  return normalized;
+}
+const own = (l, u) => l.organizationId ? l.organizationId === u.org : l.owner === u.id;
+function allowedFields(body, fields) {
+  for (const key of Object.keys(body)) if (!fields.includes(key)) validate(key, 'UNKNOWN_FIELD');
+}
+const attributeNames = {
+  land: ['areaM2','usage','buildability'],
+  agricultural_land: ['areaM2','areaHectares','farmingType','irrigation'],
+  guesthouse: ['rooms','guestCapacity','amenities'],
+};
+function attributes(category, value, complete = false) {
+  if (!value || Array.isArray(value) || typeof value !== 'object') validate('attributes','OBJECT_REQUIRED');
+  allowedFields(value, attributeNames[category]);
+  const normalized = { ...value };
+  if ('areaHectares' in value) {
+    if ('areaM2' in value || !Number.isFinite(value.areaHectares) || value.areaHectares <= 0) validate('attributes.areaHectares','POSITIVE_VALUE_REQUIRED');
+    normalized.areaM2 = value.areaHectares * 10000;
+    delete normalized.areaHectares;
+  }
+  for (const key of attributeNames[category]) {
+    if (key === 'areaHectares') continue;
+    const field = 'attributes.' + key;
+    if (!(key in normalized)) {
+      if (complete) validate(field,'REQUIRED');
+      continue;
+    }
+    const current = normalized[key];
+    if (key === 'areaM2' && (!Number.isFinite(current) || current <= 0)) validate(field,'POSITIVE_VALUE_REQUIRED');
+    if (['rooms','guestCapacity'].includes(key) && (!Number.isSafeInteger(current) || current <= 0)) validate(field,'POSITIVE_INTEGER_REQUIRED');
+    if (['buildability','irrigation'].includes(key) && !['yes','no','unknown'].includes(current)) validate(field,'INVALID_ENUM');
+    if (['usage','farmingType'].includes(key) && (typeof current !== 'string' || !current.trim())) validate(field,'REQUIRED');
+    if (key === 'amenities' && (!Array.isArray(current) || current.some(item => typeof item !== 'string' || !item.trim()) || new Set(current).size !== current.length)) validate(field,'UNIQUE_STRING_ARRAY_REQUIRED');
+  }
+  return normalized;
+}
+function patch(l, body) {
+  allowedFields(body, ['title','description','priceMillimes','communeId','category','attributes']);
+  if ('category' in body) {
+    if (!categories.includes(body.category)) validate('category','INVALID_ENUM');
+    if (body.category !== l.category) l.attributes = {};
+    l.category = body.category;
+  }
+  for (const key of ['title','description']) if (key in body) {
+    if (typeof body[key] !== 'string' || body[key].length > (key === 'title' ? 160 : 10000)) validate(key,'INVALID_TEXT');
+    l[key] = body[key].trim();
+  }
+  if ('priceMillimes' in body) {
+    if (!Number.isSafeInteger(body.priceMillimes) || body.priceMillimes <= 0) validate('priceMillimes','POSITIVE_INTEGER_REQUIRED');
+    l.priceMillimes = body.priceMillimes;
+  }
+  if ('communeId' in body) {
+    if (!communes.some(c => c.id === body.communeId)) validate('communeId','UNKNOWN_COMMUNE');
+    l.communeId = body.communeId;
+  }
+  if ('attributes' in body) l.attributes = attributes(l.category, body.attributes);
+}
+function page(items, query) {
+  const limit = Number(query.get('limit') ?? 20);
+  if (!Number.isInteger(limit) || limit < 1 || limit > 100) validate('limit','INVALID_LIMIT');
+  const signature = JSON.stringify([...query].filter(([key]) => key !== 'cursor').sort());
+  let offset = 0;
+  if (query.has('cursor')) {
+    try {
+      const cursor = JSON.parse(Buffer.from(query.get('cursor'),'base64url'));
+      if (cursor.signature !== signature || !Number.isSafeInteger(cursor.offset) || cursor.offset < 0) throw new Error();
+      offset = cursor.offset;
+    } catch { validate('cursor','INVALID_CURSOR'); }
+  }
+  const end = offset + limit;
+  return { items: items.slice(offset,end), nextCursor: end < items.length ? Buffer.from(JSON.stringify({ offset: end, signature })).toString('base64url') : null };
+}
+function search(query) {
+  const sort = query.get('sort') ?? 'recent';
+  if (!['recent','price_asc','price_desc'].includes(sort)) validate('sort','INVALID_ENUM');
+  const category = query.get('category'), commune = query.get('communeId'), irrigation = query.get('irrigation');
+  if (category && !categories.includes(category)) validate('category','INVALID_ENUM');
+  if (irrigation && !['yes','no','unknown'].includes(irrigation)) validate('irrigation','INVALID_ENUM');
+  const bounds = Object.fromEntries(['minPriceMillimes','maxPriceMillimes','minAreaM2','maxAreaM2','minGuestCapacity'].filter(k => query.has(k)).map(k => {
+    const value = Number(query.get(k));
+    if (!Number.isFinite(value) || value < 0) validate(k,'INVALID_NUMBER');
+    return [k,value];
+  }));
+  const { minPriceMillimes, maxPriceMillimes, minAreaM2, maxAreaM2, minGuestCapacity } = bounds;
+  const candidates = all().filter(l => l.status === 'published'
+    && (!category || category === l.category)
+    && (!commune || commune === l.communeId)
+    && (!irrigation || irrigation === l.attributes.irrigation)
+    && (minPriceMillimes === undefined || l.priceMillimes >= minPriceMillimes)
+    && (maxPriceMillimes === undefined || l.priceMillimes <= maxPriceMillimes)
+    && (minAreaM2 === undefined || l.attributes.areaM2 >= minAreaM2)
+    && (maxAreaM2 === undefined || l.attributes.areaM2 <= maxAreaM2)
+    && (minGuestCapacity === undefined || l.attributes.guestCapacity >= minGuestCapacity));
+  candidates.sort((a,b) => (sort === 'recent' ? b.publishedAt.localeCompare(a.publishedAt) : (sort === 'price_asc' ? 1 : -1) * (a.priceMillimes - b.priceMillimes)) || b.id.localeCompare(a.id));
+  return page(candidates.map(l => detail(l)),query);
+}
+function expirePending() {
+  for (const l of all()) if (l.status === 'pending' && !proofValid(l.submittedProof?.verifiedAt)) {
+    transition(l,'draft','system','SMS_PROOF_EXPIRED');
+    touch(l);
+  }
+}
+function operation(req, url, body) {
+  const { method, headers } = req;
+  const path = url.pathname.slice(4).replace(/\/$/, '').split('/');
+  if (path.some(segment => !segment)) fail(404,'NOT_FOUND');
+  const query = url.searchParams;
+  if (method === 'GET' && path[0] === 'communes' && path.length === 1) {
+    const q = (query.get('q') ?? '').toLocaleLowerCase('fr');
+    return result(page(communes.filter(c => c.name.toLocaleLowerCase('fr').includes(q)).map(({id,name,governorate}) => ({id,name,governorate})),query));
+  }
+  if (method === 'GET' && path[0] === 'listings') {
+    if (path.length === 1) return result(search(query));
+    const l = path.length === 2 && load(path[1]);
+    if (l?.status === 'published') return result(detail(l));
+    fail(404,'NOT_FOUND');
+  }
+  const [scope, collection, id, action, challengeId, suffix] = path;
+  if (!['admin','me'].includes(scope) || collection !== 'listings') fail(404,'NOT_FOUND');
+  const token = headers.authorization?.match(/^Bearer (.+)$/i)?.[1];
+  const user = token && Object.hasOwn(users,token) ? users[token] : null;
+  if (!user) fail(401,'UNAUTHENTICATED');
+  if (scope === 'admin' && !user.admin) fail(403,'FORBIDDEN');
+  const l = id && load(id);
+  if (id && (!l || (scope === 'me' && !own(l,user)))) fail(404,'NOT_FOUND');
+  if (method === 'GET') {
+    if (!id) {
+      const org = query.get('organizationId');
+      if (scope === 'me' && org && user.org !== org) fail(403,'FORBIDDEN');
+      const status = query.get('status');
+      const rows = all().filter(item => (scope === 'admin' || (org ? item.organizationId === org : !item.organizationId && item.owner === user.id)) && (!status || item.status === status));
+      rows.sort((a,b) => scope === 'admin' ? (a.submittedAt ?? '').localeCompare(b.submittedAt ?? '') || a.id.localeCompare(b.id) : b.updatedAt.localeCompare(a.updatedAt) || b.id.localeCompare(a.id));
+      return result(page(rows.map(item => detail(item,user)),query));
+    }
+    if (path.length === 3) return privateResult(l,user);
+    if (scope === 'admin' && action === 'transitions' && path.length === 4) return result(page(db.prepare('SELECT data FROM transitions WHERE listing_id=? ORDER BY rowid DESC').all(id).map(row => JSON.parse(row.data)),query));
+    fail(404,'NOT_FOUND');
+  }
+  const key = method === 'POST' && headers['idempotency-key'];
+  const fingerprint = JSON.stringify([url.pathname,body]);
+  if (key) {
+    const previous = db.prepare('SELECT fingerprint,result FROM replays WHERE account=? AND key=?').get(user.id,key);
+    if (previous) {
+      if (previous.fingerprint !== fingerprint) fail(409,'IDEMPOTENCY_CONFLICT');
+      return JSON.parse(previous.result);
+    }
+  }
+  if (l) {
+    if (!headers['if-match']) fail(428,'VERSION_REQUIRED');
+    if (headers['if-match'] !== etag(l)) fail(412,'STALE_VERSION');
+  }
+  let response;
+  if (scope === 'me' && !id && method === 'POST') {
+    allowedFields(body,['category','organizationId']);
+    if (!categories.includes(body.category)) validate('category','INVALID_ENUM');
+    if (body.organizationId != null && body.organizationId !== user.org) fail(403,'FORBIDDEN');
+    const created = emptyListing(randomUUID(), user.id, body.organizationId ?? null, body.category);
+    save(created);
+    response = privateResult(created,user,201,{ Location: '/v1/me/listings/' + created.id });
+  } else if (l && scope === 'me' && !action && method === 'PATCH') {
+    if (!['draft','refused','withdrawn'].includes(l.status)) fail(409,'INVALID_TRANSITION');
+    patch(l,body);
+    touch(l);
+    response = privateResult(l,user);
+  } else if (l && scope === 'me' && action === 'phone' && path.length === 4 && method === 'PUT') {
+    allowedFields(body,['phone']);
+    const normalized = phone(body.phone);
+    if (normalized !== l.phone) {
+      l.phone = normalized;
+      l.phoneVersion++;
+      l.proofs = {};
+      l.submittedProof = null;
+      if (['published','pending'].includes(l.status)) transition(l,'withdrawn',user.id,'PHONE_CHANGED');
+      touch(l);
+    }
+    response = privateResult(l,user);
+  } else if (l && scope === 'me' && action === 'sms-challenges' && method === 'POST') {
+    if (!l.phone) fail(409,'PHONE_VERIFICATION_REQUIRED');
+    const time = Date.now();
+    if (path.length === 4) {
+      allowedFields(body,[]);
+      const recent = db.prepare('SELECT * FROM challenges WHERE created>? AND (listing_id=? OR account=? OR phone=?) ORDER BY created DESC').all(time-3600000,l.id,user.id,l.phone);
+      const groups = [
+        recent.filter(row => row.listing_id === l.id),
+        recent.filter(row => row.account === user.id),
+        recent.filter(row => row.phone === l.phone),
+      ];
+      const next = Math.max(0, ...groups.map(rows => Math.max((rows[0]?.created ?? 0)+60000,(rows[2]?.created ?? 0)+3600000)));
+      if (next > time) fail(429,'SMS_RATE_LIMIT',undefined,undefined,{'Retry-After': String(Math.ceil((next-time)/1000))});
+      const challenge = randomUUID();
+      db.prepare("UPDATE challenges SET closed='superseded' WHERE listing_id=? AND closed IS NULL").run(l.id);
+      db.prepare('INSERT INTO challenges (id,listing_id,account,phone,version,created) VALUES (?,?,?,?,?,?)').run(challenge,l.id,user.id,l.phone,l.phoneVersion,time);
+      response = result({ challengeId: challenge, expiresAt: new Date(time+300000).toISOString(), resendAt: new Date(time+60000).toISOString(), maskedPhone: detail(l,user).phone.masked },202,{ ETag: etag(l) });
+    } else if (path.length === 6 && suffix === 'verify') {
+      allowedFields(body,['code']);
+      const challenge = db.prepare('SELECT * FROM challenges WHERE id=? AND listing_id=? AND account=?').get(challengeId,id,user.id);
+      if (!challenge) fail(404,'NOT_FOUND');
+      if (challenge.version !== l.phoneVersion || challenge.closed === 'superseded') fail(409,'CHALLENGE_SUPERSEDED');
+      if (challenge.closed === 'used') fail(409,'SMS_CODE_USED');
+      if (time >= challenge.created+300000) fail(410,'SMS_CODE_EXPIRED');
+      if (challenge.attempts >= 5) fail(429,'SMS_ATTEMPTS_EXHAUSTED');
+      if (body.code !== smsCode) {
+        db.prepare('UPDATE challenges SET attempts=attempts+1 WHERE id=?').run(challengeId);
+        fail(422,'SMS_CODE_INVALID',undefined,undefined,undefined,true);
+      }
+      db.prepare("UPDATE challenges SET closed='used' WHERE id=?").run(challengeId);
+      l.proofs[user.id] = time;
+      touch(l);
+      response = privateResult(l,user);
+    } else fail(404,'NOT_FOUND');
+  } else if (l && scope === 'me' && action === 'submit' && path.length === 4 && method === 'POST') {
+    allowedFields(body,[]);
+    if (!['draft','refused','withdrawn'].includes(l.status)) fail(409,'INVALID_TRANSITION');
+    if (!l.phone || !proofValid(l.proofs[user.id])) fail(409,'PHONE_VERIFICATION_REQUIRED');
+    for (const key of ['title','description','priceMillimes','communeId']) if (!l[key]) validate(key,'REQUIRED');
+    attributes(l.category,l.attributes,true);
+    l.submittedProof = { account: user.id, version: l.phoneVersion, verifiedAt: l.proofs[user.id] };
+    transition(l,'pending',user.id);
+    touch(l);
+    response = privateResult(l,user);
+  } else if (l && scope === 'me' && action === 'withdraw' && path.length === 4 && method === 'POST') {
+    allowedFields(body,[]);
+    if (!['pending','published'].includes(l.status)) fail(409,'INVALID_TRANSITION');
+    transition(l,'withdrawn',user.id);
+    touch(l);
+    response = privateResult(l,user);
+  } else if (l && scope === 'admin' && action === 'decisions' && path.length === 4 && method === 'POST') {
+    allowedFields(body,['decision','reason']);
+    const { decision, reason } = body;
+    if (!['approve','refuse','withdraw'].includes(decision)) validate('decision','INVALID_ENUM');
+    if (decision !== 'approve' && (typeof reason !== 'string' || !reason.trim())) validate('reason','REQUIRED');
+    if (decision === 'withdraw' ? l.status !== 'published' : l.status !== 'pending') fail(409,'INVALID_TRANSITION');
+    if (decision === 'approve' && (l.submittedProof?.version !== l.phoneVersion || !proofValid(l.submittedProof?.verifiedAt))) fail(409,'PHONE_VERIFICATION_REQUIRED');
+    transition(l,{approve:'published',refuse:'refused',withdraw:'withdrawn'}[decision],user.id,decision === 'approve' ? null : reason.trim());
+    touch(l);
+    response = privateResult(l,user);
+  } else fail(404,'NOT_FOUND');
+  if (key) db.prepare('INSERT INTO replays VALUES (?,?,?,?)').run(user.id,key,fingerprint,JSON.stringify(response));
+  return response;
+}
+async function requestBody(req) {
+  if (req.method === 'GET') return {};
+  const bytes = [];
+  let size = 0;
+  for await (const chunk of req) {
+    size += chunk.length;
+    if (size > 65536) fail(413,'PAYLOAD_TOO_LARGE');
+    bytes.push(chunk);
+  }
+  if (!size) return {};
+  let value;
+  try { value = JSON.parse(Buffer.concat(bytes)); } catch { fail(400,'INVALID_JSON'); }
+  if (!value || typeof value !== 'object' || Array.isArray(value)) fail(400,'INVALID_JSON');
+  return value;
+}
+const contentTypes = { '.html':'text/html; charset=utf-8','.css':'text/css; charset=utf-8','.js':'text/javascript; charset=utf-8','.mjs':'text/javascript; charset=utf-8','.png':'image/png','.jpg':'image/jpeg','.jpeg':'image/jpeg','.svg':'image/svg+xml','.webp':'image/webp','.woff2':'font/woff2' };
+const server = createServer(async (req,res) => {
+  try {
+    const url = new URL(req.url,'http://localhost');
+    if (url.pathname.startsWith('/v1/')) {
+      const body = await requestBody(req);
+      transaction(expirePending);
+      const { value,status,headers } = transaction(() => operation(req,url,body));
+      res.writeHead(status,{ 'Content-Type':'application/json; charset=utf-8', 'Cache-Control':'no-store', ...headers });
+      res.end(JSON.stringify(value));
+      return;
+    }
+    if (!['GET','HEAD'].includes(req.method)) fail(404,'NOT_FOUND');
+    const path = url.pathname === '/' ? '/index.html' : decodeURIComponent(url.pathname);
+    if (path.split('/').some(segment => segment.startsWith('.'))) fail(404,'NOT_FOUND');
+    const file = resolve(webRoot,'.'+path);
+    const type = contentTypes[extname(file)];
+    if (!file.startsWith(webRoot+sep) || !type) fail(404,'NOT_FOUND');
+    const physicalPath = await realpath(file).catch(() => fail(404,'NOT_FOUND'));
+    if (!physicalPath.startsWith(webRoot+sep)) fail(404,'NOT_FOUND');
+    const contents = await readFile(physicalPath).catch(() => fail(404,'NOT_FOUND'));
+    res.writeHead(200,{ 'Content-Type':type, 'X-Content-Type-Options':'nosniff' });
+    res.end(req.method === 'HEAD' ? undefined : contents);
+  } catch (error) {
+    if (!error.status) console.error(error);
+    res.writeHead(error.status ?? 500,{ 'Content-Type':'application/json; charset=utf-8', 'Cache-Control':'no-store', ...error.headers });
+    res.end(JSON.stringify({ error:{ code:error.code && error.status ? error.code : 'INTERNAL_ERROR', message:error.status ? error.message : 'Erreur interne.', fields:error.fields, requestId:randomUUID() } }));
+  }
+});
+server.listen(Number(process.env.PORT ?? 3000),process.env.HOST ?? '127.0.0.1',() => {
+  console.log('Listening on ' + server.address().port);
+});
