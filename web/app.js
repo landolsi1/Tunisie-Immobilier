@@ -16,6 +16,7 @@ let screen = 0;
 let communes;
 let enrollment;
 let submitterRole = 'person';
+let journalState = '';
 
 function escape(value) {
   return String(value ?? '').replace(/[&<>"']/g, char => ({'&':'&amp;', '<':'&lt;', '>':'&gt;', '"':'&quot;', "'":'&#39;'}[char]));
@@ -456,7 +457,7 @@ function downloadMetrics(data, platform, category) {
 }
 async function moderation() {
   const scope = screen;
-  setView(`${hero('Modération')}<section class="panel" aria-labelledby="metrics-title"><h2 id="metrics-title">Suivi de la modération</h2><label>Période<select id="metrics-period"><option value="7">7 derniers jours</option><option value="30">30 derniers jours</option></select></label><p><button class="secondary" type="button" id="export-metrics" disabled>Exporter en CSV</button></p><div id="metrics" aria-live="polite"></div></section><form class="panel" aria-labelledby="queue-title"><h2 id="queue-title">File de modération</h2><div class="grid"><label>État<select name="status">${options(statusLabels,queueFilters.status,'Tous les états')}</select></label>
+  setView(`${hero('Modération')}<p><a class="button secondary" href="#journal-moderation">Voir le journal de modération</a></p><section class="panel" aria-labelledby="metrics-title"><h2 id="metrics-title">Suivi de la modération</h2><label>Période<select id="metrics-period"><option value="7">7 derniers jours</option><option value="30">30 derniers jours</option></select></label><p><button class="secondary" type="button" id="export-metrics" disabled>Exporter en CSV</button></p><div id="metrics" aria-live="polite"></div></section><form class="panel" aria-labelledby="queue-title"><h2 id="queue-title">File de modération</h2><div class="grid"><label>État<select name="status">${options(statusLabels,queueFilters.status,'Tous les états')}</select></label>
     <label>Catégorie de l’annonce<select name="category">${options(categoryLabels,queueFilters.category,'Toutes les catégories')}</select></label>
     <label>Date de soumission<select name="sort">${options({oldest:'Les plus anciennes d’abord',newest:'Les plus récentes d’abord'},queueFilters.sort)}</select></label>
     <label>Titre ou identifiant<input type="search" name="q" maxlength="160" value="${escape(queueFilters.q)}"></label></div>
@@ -573,8 +574,54 @@ async function moderation() {
   await load();
 }
 
+function transitionSummary(entry) {
+  return `<time datetime="${escape(entry.occurredAt)}">${escape(submissionDate.format(new Date(entry.occurredAt)))}</time>${entry.actorId ? ` · ${escape(entry.actorId)}` : ''} · ${escape(statusLabels[entry.oldStatus])} → ${escape(statusLabels[entry.newStatus])}${entry.reason ? ` · ${escape(Object.hasOwn(returnReasons,entry.reason) ? returnReasons[entry.reason] : entry.reason)}` : ''}`;
+}
 function moderationHistory(items) {
-  return items.map(entry => `<li><time datetime="${escape(entry.occurredAt)}">${escape(submissionDate.format(new Date(entry.occurredAt)))}</time>${entry.actorId ? ` · ${escape(entry.actorId)}` : ''} · ${escape(statusLabels[entry.oldStatus])} → ${escape(statusLabels[entry.newStatus])}${entry.reason ? ` · ${escape(Object.hasOwn(returnReasons,entry.reason) ? returnReasons[entry.reason] : entry.reason)}` : ''}</li>`).join('');
+  return items.map(entry => `<li>${transitionSummary(entry)}</li>`).join('');
+}
+async function moderationJournal() {
+  const scope = screen;
+  setView(`<section class="panel"><p><a href="#moderation">← Retour à la modération</a></p>
+    <h1 tabindex="-1">Journal de modération</h1>
+    <label>État après l’action<select id="journal-state">${options(statusLabels,journalState,'Tous les états')}</select></label>
+    <p id="journal-status" role="status"></p><ol id="journal-entries"></ol>
+    <button class="secondary" id="journal-more" hidden>Afficher les actions précédentes</button></section>`);
+  const filter = main.querySelector('#journal-state');
+  const entries = main.querySelector('#journal-entries');
+  const status = main.querySelector('#journal-status');
+  const more = main.querySelector('#journal-more');
+  let before;
+  let request = 0;
+  async function load(append = false) {
+    const latest = ++request;
+    if (!append) {
+      entries.replaceChildren();
+      more.hidden = true;
+    }
+    more.disabled = true;
+    status.textContent = 'Chargement du journal…';
+    try {
+      const {data} = await api(route('/admin/moderation-journal',{state:journalState,before:append ? before : null}),{role:'admin'});
+      if (scope !== screen || latest !== request) return;
+      entries.insertAdjacentHTML('beforeend',data.items.map(entry => `<li>
+        <a href="#examen/${encodeURIComponent(entry.listingId)}/journal">${escape(entry.currentTitle || entry.listingId)}</a>
+        <p>${transitionSummary(entry)}</p></li>`).join(''));
+      before = data.nextBefore;
+      more.hidden = before === null;
+      status.textContent = entries.childElementCount ? '' : 'Aucune action pour cet état.';
+    } catch (error) {
+      if (scope === screen && latest === request) status.textContent = feedback(error);
+    } finally {
+      if (latest === request) more.disabled = false;
+    }
+  }
+  filter.onchange = () => {
+    journalState = filter.value;
+    void load();
+  };
+  more.onclick = () => load(true);
+  await load();
 }
 function listingHistoryPanel(history) {
   return `<section class="panel"><h2>Historique</h2>${history.items.length ? `<ol id="review-history">${moderationHistory(history.items)}</ol>` : '<p>Aucune transition enregistrée.</p>'}
@@ -611,14 +658,14 @@ async function ownerHistory(role, id) {
     ${listingHistoryPanel(history)}`);
   bindListingHistory(history,base,role);
 }
-async function moderate(id, message = '') {
+async function moderate(id, message = '', fromJournal = false) {
   const scope = screen;
   const base = `/admin/listings/${encodeURIComponent(id)}`;
   const role = 'admin';
   const [{data:item, etag}, {data:history}] = await Promise.all([api(base,{role}),api(`${base}/transitions`,{role})]);
   if (scope !== screen) return;
   const actions = item.status === 'pending' ? '<button value="approve">Approuver</button><button class="secondary" value="refuse">Refuser</button>' : item.status === 'published' ? '<button class="secondary" value="withdraw">Retirer</button>' : '';
-  setView(`<article class="panel"><p><a href="#moderation">← Retour à la file</a></p><p class="pill">${escape(statusLabels[item.status])}</p><h1 tabindex="-1">${escape(item.title || 'Annonce sans titre')}</h1><p class="muted">Identifiant de l’annonce <code>${escape(item.id)}</code></p>
+  setView(`<article class="panel"><p>${fromJournal ? '<a href="#journal-moderation">← Retour au journal</a>' : '<a href="#moderation">← Retour à la file</a>'}</p><p class="pill">${escape(statusLabels[item.status])}</p><h1 tabindex="-1">${escape(item.title || 'Annonce sans titre')}</h1><p class="muted">Identifiant de l’annonce <code>${escape(item.id)}</code></p>
     ${message ? `<p role="status">${escape(message)}</p><button class="secondary" id="next-review">Ouvrir le prochain dossier</button><p id="next-review-status" role="status"></p>` : ''}
     ${listingPresentation(item,'<div data-private-photo></div>')}
     ${item.submittedAt ? `<p>Soumise le <time datetime="${escape(item.submittedAt)}">${escape(submissionDate.format(new Date(item.submittedAt)))}</time></p>` : ''}
@@ -656,7 +703,7 @@ async function moderate(id, message = '') {
       if (!['STALE_VERSION','INVALID_TRANSITION','PHONE_VERIFICATION_REQUIRED'].includes(error.code)) throw error;
       outcome = 'Le dossier a changé depuis son ouverture. Son état et son historique ont été actualisés.';
     }
-    if (scope === screen) await moderate(id,outcome);
+    if (scope === screen) await moderate(id,outcome,fromJournal);
   });
 }
 async function navigate() {
@@ -665,7 +712,7 @@ async function navigate() {
     try { return decodeURIComponent(segment); } catch { return segment; }
   });
   const [page, role, id] = path;
-  const home = ({fiche:'recherche',modifier:role === 'pro' ? 'espace-pro' : 'mes-annonces',telephone:role === 'pro' ? 'espace-pro' : 'mes-annonces',historique:role === 'pro' ? 'espace-pro' : 'mes-annonces',examen:'moderation'})[page] || page || 'recherche';
+  const home = ({fiche:'recherche',modifier:role === 'pro' ? 'espace-pro' : 'mes-annonces',telephone:role === 'pro' ? 'espace-pro' : 'mes-annonces',historique:role === 'pro' ? 'espace-pro' : 'mes-annonces',examen:'moderation','journal-moderation':'moderation'})[page] || page || 'recherche';
   for (const link of document.querySelectorAll('nav a')) {
     if (link.hash === `#${home}`) link.setAttribute('aria-current','page');
     else link.removeAttribute('aria-current');
@@ -681,7 +728,8 @@ async function navigate() {
     else if (page === 'mes-annonces' || page === 'espace-pro') await ownerList(page === 'espace-pro' ? 'pro' : 'person');
     else if (page === 'historique') await ownerHistory(ownerRole(role), id);
     else if (page === 'moderation') await moderation();
-    else if (page === 'examen') await moderate(role);
+    else if (page === 'journal-moderation') await moderationJournal();
+    else if (page === 'examen') await moderate(role,'',id === 'journal');
     else await search();
   } catch (error) {
     if (scope !== screen) return;

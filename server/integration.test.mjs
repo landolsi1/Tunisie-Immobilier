@@ -233,6 +233,14 @@ test('publication modérée, droits, audit, retrait et stockage durable', async 
   await call('/me/listings/l_terrain/transitions',404,{ role:'revoque' });
   await call('/me/listings/l_terrain/transitions',200,{ role:'pro' });
 
+  const journal = '/admin/moderation-journal';
+  await call(journal,401);
+  await call(journal,403,personal);
+  await call(journal + '?state=invalid',422,admin);
+  await call(journal + '?before=invalid',422,admin);
+  const recent = await call(journal + '?limit=1',200,admin);
+  assert.equal(recent.data.items[0].newStatus,'withdrawn');
+  assert.equal(recent.data.items[0].listingId,draft.data.id);
   const firstAudit = await call(mod + '/transitions?limit=1',200,admin);
   const secondAudit = await call(mod + '/transitions?limit=1&cursor=' + firstAudit.data.nextCursor,200,admin);
   assert.equal(secondAudit.data.items[0].newStatus,'published');
@@ -278,5 +286,11 @@ test('publication modérée, droits, audit, retrait et stockage durable', async 
   assert.equal('actorId' in proHistory.data.items[0],false);
 
   await call('/listings/l_terrain',404);
+  const olderJournal = await call(journal + '?limit=1&before=' + recent.data.nextBefore,200,admin);
+  assert.equal(olderJournal.data.items[0].newStatus,'published');
+  const refusals = await call(journal + '?state=refused',200,admin);
+  assert.deepEqual(refusals.data.items.map(entry => [entry.listingId,entry.actorId,entry.reason]),
+    [[proposal.data.id,'admin','Photo à corriger.']]);
+
 
 });

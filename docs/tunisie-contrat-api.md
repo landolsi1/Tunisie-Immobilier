@@ -19,6 +19,7 @@ Version 0.1, proposition pour intégration web, Android et iOS. Exemples fictifs
 | `POST /me/listings/{id}/sms-challenges/{challengeId}/verify` | Demandeur autorisé | Corps `{"code":"123456"}`. Retour `200` avec la fiche privée actualisée. |
 | `POST /me/listings/{id}/submit` | Titulaire ou membre pro actif | Valide les champs de publication, la preuve SMS du demandeur et inscrit l’annonce en modération. |
 | `POST /me/listings/{id}/withdraw` | Titulaire ou membre pro actif | Retire une annonce en modération ou publiée. |
+| `GET /admin/moderation-journal` | Admin | Transitions de toutes les annonces, des plus récentes aux plus anciennes, filtrables par `state` (état après l’action). Chaque entrée inclut `listingId` et le titre actuel `currentTitle`. Utiliser `nextBefore` dans le paramètre `before` pour poursuivre. |
 | `GET /admin/moderation-metrics?days=7` | Admin | Stock actuel et indicateurs agrégés sur 7 ou 30 jours glissants. |
 | `GET /admin/listings?status=pending` | Admin | File filtrable par `category` et triable par date de soumission avec `sort=oldest` (par défaut) ou `sort=newest`. L’identifiant départage les dates identiques. Le paramètre `q` accepte jusqu’à 160 caractères et cherche un identifiant complet ou une partie du titre, sans distinction de casse ni d’accents pour le titre. |
 | `GET /admin/listings/{id}` | Admin | Brouillon soumis à modération, tel que revu, avec statut, preuve SMS résumée et `ETag`. |

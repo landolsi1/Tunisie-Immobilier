@@ -307,6 +307,24 @@ function moderationMetrics(query) {
     p90Ms: delays.length ? delays[Math.ceil(delays.length * 0.9) - 1] : null,
   };
 }
+function moderationJournal(query) {
+  const state = query.get('state');
+  const limit = Number(query.get('limit') ?? 20);
+  const before = Number(query.get('before') ?? Number.MAX_SAFE_INTEGER);
+  if (state !== null && !['pending','published','refused','withdrawn','draft'].includes(state)) validate('state','INVALID_STATE');
+  if (!Number.isInteger(limit) || limit < 1 || limit > 100) validate('limit','INVALID_LIMIT');
+  if (!Number.isSafeInteger(before) || before < 1) validate('before','INVALID_CURSOR');
+  const rows = db.prepare(`
+    SELECT t.rowid AS sequence, t.listing_id, t.data, json_extract(l.data,'$.title') AS title
+    FROM transitions t LEFT JOIN listings l ON l.id = t.listing_id
+    WHERE t.rowid < ? AND (? IS NULL OR json_extract(t.data,'$.newStatus') = ?)
+    ORDER BY t.rowid DESC LIMIT ?
+  `).all(before,state,state,limit + 1);
+  const items = rows.slice(0,limit).map(row => ({
+    ...JSON.parse(row.data), listingId:row.listing_id, currentTitle:row.title ?? null,
+  }));
+  return {items,nextBefore:rows.length > limit ? rows[limit - 1].sequence : null};
+}
 function normalizeListingTitle(value) {
   return value.normalize('NFD').replace(/\p{M}/gu,'').toLocaleLowerCase('fr');
 }
@@ -351,12 +369,14 @@ function operation(req, url, body) {
   }
   const [scope, collection, id, action, challengeId, suffix] = path;
   const metricsRoute = method === 'GET' && scope === 'admin' && collection === 'moderation-metrics' && path.length === 2;
-  if (!metricsRoute && (!['admin','me'].includes(scope) || collection !== 'listings')) fail(404,'NOT_FOUND');
+  const journalRoute = method === 'GET' && scope === 'admin' && collection === 'moderation-journal' && path.length === 2;
+  if (!metricsRoute && !journalRoute && (!['admin','me'].includes(scope) || collection !== 'listings')) fail(404,'NOT_FOUND');
   const token = headers.authorization?.match(/^Bearer (.+)$/i)?.[1];
   const user = token && Object.hasOwn(users,token) ? users[token] : null;
   if (!user) fail(401,'UNAUTHENTICATED');
   if (scope === 'admin' && !user.admin) fail(403,'FORBIDDEN');
   if (metricsRoute) return result(moderationMetrics(query));
+  if (journalRoute) return result(moderationJournal(query));
   const l = id && load(id);
   if (id && (!l || (scope === 'me' && !own(l,user)))) fail(404,'NOT_FOUND');
   if (method === 'GET') {
