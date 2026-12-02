@@ -25,6 +25,8 @@ db.exec(`
     empty INTEGER NOT NULL, opened INTEGER NOT NULL DEFAULT 0
   );
   CREATE INDEX IF NOT EXISTS measured_search_period ON measured_searches (occurred_at);
+  CREATE TABLE IF NOT EXISTS web_listing_views (event_id TEXT PRIMARY KEY, occurred_at INTEGER NOT NULL);
+  CREATE INDEX IF NOT EXISTS web_listing_view_period ON web_listing_views (occurred_at);
   CREATE TABLE IF NOT EXISTS metadata (key TEXT PRIMARY KEY);
   CREATE TABLE IF NOT EXISTS replays (account TEXT NOT NULL, key TEXT NOT NULL, fingerprint TEXT NOT NULL, result TEXT NOT NULL, PRIMARY KEY(account,key));
 `);
@@ -297,6 +299,8 @@ function moderationMetrics(query) {
     pending: all().filter(listing => listing.status === 'pending').length,
     approved, refused, delaySamples: delays.length,
     deposit: depositMetrics(start,end),
+    webListingViews: db.prepare('SELECT COUNT(*) AS count FROM web_listing_views WHERE occurred_at > ? AND occurred_at <= ?')
+      .get(start,end).count,
     search: db.prepare(`
       SELECT COUNT(*) AS searches, COALESCE(SUM(empty),0) AS withoutResults,
         COALESCE(SUM(opened),0) AS withDetail
@@ -356,8 +360,13 @@ function operation(req, url, body) {
     const l = load(path[1]);
     if (l?.status === 'published') {
       if (path.length === 2) {
+        const time = Date.now();
+        const viewId = query.get('webViewId') ?? '';
+        if (/^[a-f0-9]{32}$/.test(viewId)) {
+          db.prepare('DELETE FROM web_listing_views WHERE occurred_at <= ?').run(time - 30 * 86400000);
+          db.prepare('INSERT OR IGNORE INTO web_listing_views VALUES (?,?)').run(viewId,time);
+        }
         if (measured) {
-          const time = Date.now();
           db.prepare('UPDATE measured_searches SET opened=1 WHERE id=? AND empty=0 AND opened=0 AND occurred_at BETWEEN ? AND ?')
             .run(searchId,time - 30 * 60000,time);
         }

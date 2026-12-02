@@ -30,11 +30,14 @@ function route(path, query = {}) {
   const values = new URLSearchParams(Object.entries(query).filter(([, value]) => value !== '' && value != null));
   return values.size ? `${path}?${values}` : path;
 }
+function randomEventId() {
+  return Array.from(crypto.getRandomValues(new Uint8Array(16)), byte => byte.toString(16).padStart(2, '0')).join('');
+}
 async function api(path, {role, method = 'GET', body, etag} = {}) {
   const headers = {Accept:'application/json'};
   if (role) headers.Authorization = `Bearer ${tokens[role]}`;
   if (etag) headers['If-Match'] = etag;
-  if (method === 'POST') headers['Idempotency-Key'] = Array.from(crypto.getRandomValues(new Uint8Array(16)), byte => byte.toString(16).padStart(2, '0')).join('');
+  if (method === 'POST') headers['Idempotency-Key'] = randomEventId();
   if (body !== undefined) headers['Content-Type'] = 'application/json';
   let response;
   try {
@@ -421,7 +424,7 @@ async function publicDetail(id, searchId, query) {
   const returnLabel = fromFavorites ? 'Retour aux favoris' : 'Retour aux résultats';
   let item;
   try {
-    ({data:item} = await api(route(`/listings/${encodeURIComponent(id)}`,{searchId})));
+    ({data:item} = await api(route(`/listings/${encodeURIComponent(id)}`,{searchId,webViewId:randomEventId()})));
   } catch (error) {
     if (error.status !== 404) throw error;
     if (scope === screen) setView(`<section class="panel"><h1 tabindex="-1">Annonce indisponible</h1>
@@ -664,6 +667,7 @@ function downloadMetrics(data, platform, category) {
     ['Modération', '90 % traitées en', data.p90Ms, 'ms'],
     ['Modération', 'Décisions avec délai mesurable', data.delaySamples, 'décisions'],
     ['Recherche et fiches', 'Recherches abouties', data.search.searches, 'recherches'],
+    ['Recherche et fiches', 'Consultations de fiches web (toutes catégories)', data.webListingViews, 'consultations'],
   ];
   for (const [section, label, completed, eligible] of [
     ['Dépôt et SMS', 'Brouillons soumis sous 7 jours', data.deposit.drafts.completed, data.deposit.drafts.eligible],
@@ -726,6 +730,8 @@ async function moderation() {
           <div><dt>Dépôts vérifiés sous 24 h</dt><dd>${escape(conversion(data.deposit.sms))}</dd></div>
         </dl><p class="muted">Les taux incluent les dépôts qui ont atteint leur délai d’observation.</p>
         <h3>Recherche et fiches</h3>
+        <dl><div><dt>Consultations de fiches web</dt><dd>${data.webListingViews}</dd></div></dl>
+        <p class="muted">Toutes les catégories, sur la période sélectionnée.</p>
         <div class="grid"><label>Plateforme de recherche<select id="search-platform">${options({web:'Web',android:'Android',ios:'iOS',unknown:'Non renseignée'},metricsPlatform,'Toutes les plateformes')}</select></label>
         <label>Catégorie recherchée<select id="search-category">${options({...categoryLabels,unfiltered:'Sans filtre de catégorie',unknown:'Non renseignée'},metricsCategory,'Toutes les recherches')}</select></label></div>
         <dl class="grid">

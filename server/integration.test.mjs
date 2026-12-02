@@ -96,6 +96,24 @@ test('publication modérée, droits, audit, retrait et stockage durable', async 
   const emptyMetrics = (await call(metricsPath,200,admin)).data;
   assert.equal(emptyMetrics.approved,0);
   assert.equal(emptyMetrics.medianMs,null);
+  assert.equal(emptyMetrics.webListingViews,0);
+  const viewId = 'd'.repeat(32);
+  await call('/listings/missing?webViewId=' + viewId,404);
+  await call('/admin/listings/l_terrain?webViewId=' + viewId,200,admin);
+  assert.equal((await call(metricsPath,200,admin)).data.webListingViews,0);
+  await call('/listings/l_terrain?webViewId=' + viewId,200);
+  await call('/listings/l_terrain?webViewId=' + viewId,200);
+  await call('/listings/l_agricole?webViewId=invalid',200);
+  const olderViewId = 'e'.repeat(32);
+  await call('/listings/l_agricole?webViewId=' + olderViewId,200);
+  const viewDb = new DatabaseSync(join(folder,'test.sqlite'));
+  try {
+    viewDb.prepare('UPDATE web_listing_views SET occurred_at=? WHERE event_id=?')
+      .run(Date.now() - 8*86400000,olderViewId);
+  } finally { viewDb.close(); }
+  assert.equal((await call(metricsPath,200,admin)).data.webListingViews,1);
+  assert.equal((await call(metricsPath + '?days=30&platform=ios&category=land',200,admin)).data.webListingViews,2);
+
   const measured = 'a'.repeat(32);
   const empty = 'b'.repeat(32);
   const search = await call('/listings?limit=1&platform=web&searchId=' + measured,200);
