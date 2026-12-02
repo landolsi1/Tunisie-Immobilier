@@ -11,7 +11,8 @@ import java.net.URL;
 import java.nio.charset.StandardCharsets;
 
 final class Api {
-    private static final String BASE = "http://10.0.2.2:3000/v1";
+    private static final String ORIGIN = "http://10.0.2.2:3000";
+    private static final String BASE = ORIGIN + "/v1";
 
     static final class Result {
         final JSONObject body;
@@ -63,6 +64,33 @@ final class Api {
                     throw new IOException(errorMessage(error, status, connection.getHeaderField("Retry-After")));
                 }
                 return new Result(json, connection.getHeaderField("ETag"));
+            }
+        } finally {
+            connection.disconnect();
+        }
+    }
+
+    byte[] photo(String path) throws IOException {
+        if (!path.matches("/v1/(?:me/)?listings/[a-zA-Z0-9_-]+/photo")) {
+            throw new IOException("Adresse de photo invalide.");
+        }
+        HttpURLConnection connection = (HttpURLConnection) new URL(ORIGIN + path).openConnection();
+        connection.setInstanceFollowRedirects(false);
+        connection.setConnectTimeout(8000);
+        connection.setReadTimeout(8000);
+        connection.setRequestProperty("Accept", "image/jpeg, image/png");
+        if (path.startsWith("/v1/me/")) {
+            connection.setRequestProperty("Authorization", "Bearer dev-particulier");
+        }
+
+        try {
+            int status = connection.getResponseCode();
+            if (status != 200) throw new IOException("Photo indisponible.");
+            if (connection.getContentLength() > CoverPhoto.MAX_BYTES) {
+                throw new IOException("Photo trop volumineuse.");
+            }
+            try (InputStream input = connection.getInputStream()) {
+                return CoverPhoto.read(input);
             }
         } finally {
             connection.disconnect();

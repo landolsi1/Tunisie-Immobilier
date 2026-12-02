@@ -131,6 +131,24 @@ struct ListingView: View {
                         Text(listing.category.name).foregroundStyle(.secondary)
                         Text(listing.title).font(.largeTitle.bold())
                         Text(currency(listing.priceMillimes)).font(.title2.bold())
+                        if let path = listing.photos?.first,
+                           let url = API().publicPhotoURL(path: path) {
+                            AsyncImage(url: url) { phase in
+                                switch phase {
+                                case .empty:
+                                    ProgressView("Chargement de la photo")
+                                case .success(let image):
+                                    image.resizable().scaledToFit()
+                                        .frame(maxHeight: 360)
+                                        .clipShape(RoundedRectangle(cornerRadius: 16))
+                                        .accessibilityLabel("Photo de couverture")
+                                case .failure:
+                                    Text("Photo indisponible").foregroundStyle(.secondary)
+                                @unknown default:
+                                    EmptyView()
+                                }
+                            }
+                        }
                         if let description = listing.description { Text(description) }
                         if let attributes = listing.attributes { details(attributes) }
                         VStack(alignment: .leading, spacing: 8) {

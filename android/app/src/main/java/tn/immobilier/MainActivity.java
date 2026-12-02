@@ -3,15 +3,18 @@ package tn.immobilier;
 import android.app.Activity;
 import android.content.ActivityNotFoundException;
 import android.content.Intent;
+import android.graphics.Bitmap;
 import android.graphics.Color;
 import android.net.Uri;
 import android.os.Bundle;
 import android.text.InputType;
+import android.util.Base64;
 import android.view.View;
 import android.view.ViewGroup;
 import android.widget.ArrayAdapter;
 import android.widget.Button;
 import android.widget.EditText;
+import android.widget.ImageView;
 import android.widget.LinearLayout;
 import android.widget.ScrollView;
 import android.widget.Spinner;
@@ -20,6 +23,7 @@ import android.widget.TextView;
 import org.json.JSONArray;
 import org.json.JSONObject;
 
+import java.io.InputStream;
 import java.math.BigDecimal;
 import java.text.NumberFormat;
 import java.util.ArrayList;
@@ -29,6 +33,7 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 
 public final class MainActivity extends Activity {
+    private static final int PICK_COVER = 1;
     private static final String[] CATEGORIES = {"land", "agricultural_land", "guesthouse"};
     private static final String[] LABELS = {"Terrain", "Terrain agricole", "Maison d’hôtes"};
     private static final String[] CHOICES = {"yes", "no", "unknown"};
@@ -47,6 +52,10 @@ public final class MainActivity extends Activity {
     private String draftCategory;
     private String draftPhone;
     private boolean busy;
+    private ImageView draftCover;
+    private TextView draftCoverStatus;
+    private byte[] selectedCover;
+    private boolean removeCover;
 
     @Override public void onCreate(Bundle state) {
         super.onCreate(state);
@@ -168,6 +177,7 @@ public final class MainActivity extends Activity {
                 scroll.post(() -> scroll.scrollTo(0, position));
             });
             text(content, categoryLabel(item.optString("category")) + " · " + price(item), 18);
+            showCover(item);
             text(content, item.optString("description"), 16);
             showAttributes(item);
             JSONObject commune = item.optJSONObject("commune");
@@ -293,6 +303,19 @@ public final class MainActivity extends Activity {
         }
         EditText amenities = guesthouse ? field("Équipements séparés par des virgules",
             InputType.TYPE_CLASS_TEXT, equipments) : null;
+        draftCover = showCover(existing);
+        draftCoverStatus = text(content, "Photo de couverture facultative · JPEG ou PNG · 2 Mio maximum", 16);
+        draftCoverStatus.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
+        selectedCover = null;
+        removeCover = false;
+        button("Choisir une photo", this::pickCover);
+        button("Retirer la photo", () -> {
+            selectedCover = null;
+            removeCover = true;
+            draftCover.setImageDrawable(null);
+            draftCover.setVisibility(View.GONE);
+            draftCoverStatus.setText("La photo sera retirée à l’enregistrement.");
+        });
         addStatus();
 
         button("Enregistrer et continuer", () -> {
@@ -318,6 +341,11 @@ public final class MainActivity extends Activity {
                 JSONObject payload = new JSONObject().put("title", value(title)).put("description", value(description))
                     .put("priceMillimes", millimes).put("communeId", communes.get(commune.getSelectedItemPosition()).optString("id"))
                     .put("attributes", attributes);
+                if (selectedCover != null) {
+                    payload.put("photo", Base64.encodeToString(selectedCover, Base64.NO_WRAP));
+                } else if (removeCover) {
+                    payload.put("photo", JSONObject.NULL);
+                }
                 run(() -> api.call("PATCH", draftPath(), payload, etag), result -> {
                     acceptTag(result);
                     JSONObject phone = result.body.optJSONObject("phone");
@@ -392,6 +420,7 @@ public final class MainActivity extends Activity {
         screen("Aperçu de l’annonce");
         text(content, draft.optString("title"), 22);
         text(content, price(draft), 18);
+        showCover(draft);
         text(content, draft.optString("description"), 16);
         showAttributes(draft);
         JSONObject commune = draft.optJSONObject("commune");
@@ -410,6 +439,76 @@ public final class MainActivity extends Activity {
                 button("Retour à la recherche", this::showSearch);
             }));
         button("Retour à la recherche", this::showSearch);
+    }
+
+    private ImageView showCover(JSONObject listing) {
+        ImageView image = new ImageView(this);
+        image.setScaleType(ImageView.ScaleType.CENTER_CROP);
+        image.setContentDescription("Photo de couverture");
+        image.setVisibility(View.GONE);
+        int height = Math.round(200 * getResources().getDisplayMetrics().density);
+        content.addView(image, new LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, height));
+
+        JSONArray photos = listing.optJSONArray("photos");
+        if (photos != null && photos.length() > 0) {
+            String path = photos.optString(0);
+            executor.execute(() -> {
+                try {
+                    Bitmap bitmap = CoverPhoto.preview(api.photo(path));
+                    runOnUiThread(() -> {
+                        if (isDestroyed() || !image.isAttachedToWindow()) return;
+                        if (image == draftCover && (selectedCover != null || removeCover)) return;
+                        image.setImageBitmap(bitmap);
+                        image.setVisibility(View.VISIBLE);
+                    });
+                } catch (Exception error) {
+                    // The title and description remain available when the photo cannot be fetched.
+                }
+            });
+        }
+        return image;
+    }
+
+    private void pickCover() {
+        Intent picker = new Intent(Intent.ACTION_OPEN_DOCUMENT);
+        picker.addCategory(Intent.CATEGORY_OPENABLE);
+        picker.setType("image/*");
+        picker.putExtra(Intent.EXTRA_MIME_TYPES, new String[]{"image/jpeg", "image/png"});
+        try {
+            startActivityForResult(picker, PICK_COVER);
+        } catch (ActivityNotFoundException error) {
+            draftCoverStatus.setText("Aucun sélecteur de photos disponible.");
+        }
+    }
+
+    @Override protected void onActivityResult(int requestCode, int resultCode, Intent result) {
+        super.onActivityResult(requestCode, resultCode, result);
+        if (requestCode != PICK_COVER || resultCode != RESULT_OK || result == null
+                || result.getData() == null || draftCover == null) return;
+        Uri uri = result.getData();
+        run(() -> {
+            byte[] bytes;
+            try (InputStream input = getContentResolver().openInputStream(uri)) {
+                bytes = CoverPhoto.read(input);
+            }
+            return new SelectedPhoto(bytes, CoverPhoto.preview(bytes));
+        }, photo -> {
+            selectedCover = photo.bytes;
+            removeCover = false;
+            draftCover.setImageBitmap(photo.bitmap);
+            draftCover.setVisibility(View.VISIBLE);
+            draftCoverStatus.setText("Photo sélectionnée.");
+        });
+    }
+
+    private static final class SelectedPhoto {
+        final byte[] bytes;
+        final Bitmap bitmap;
+
+        SelectedPhoto(byte[] bytes, Bitmap bitmap) {
+            this.bytes = bytes;
+            this.bitmap = bitmap;
+        }
     }
 
     private String draftPath() {

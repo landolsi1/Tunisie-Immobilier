@@ -62,6 +62,7 @@ struct Listing: Decodable, Identifiable {
     let attributes: ListingAttributes?
     let commune: Commune
     let map: Location?
+    let photos: [String]?
 }
 
 struct Page<Value: Decodable>: Decodable {
@@ -76,6 +77,20 @@ struct ListingInput: Encodable {
     let priceMillimes: Int
     let communeId: String
     let attributes: ListingAttributes
+    let photo: PhotoUpdate?
+}
+
+enum PhotoUpdate: Encodable {
+    case replace(Data)
+    case remove
+
+    func encode(to encoder: Encoder) throws {
+        var value = encoder.singleValueContainer()
+        switch self {
+        case .replace(let bytes): try value.encode(bytes.base64EncodedString())
+        case .remove: try value.encodeNil()
+        }
+    }
 }
 
 struct Draft: Decodable {
@@ -133,6 +148,14 @@ struct API {
 
     func listing(id: String) async throws -> Listing {
         try await request("listings/\(id)").value
+    }
+
+    func publicPhotoURL(path: String) -> URL? {
+        guard path.hasPrefix("/v1/listings/"),
+              let url = URL(string: path, relativeTo: baseURL)?.absoluteURL else {
+            return nil
+        }
+        return url
     }
 
     func create(_ category: Category) async throws -> APIResponse<Draft> {

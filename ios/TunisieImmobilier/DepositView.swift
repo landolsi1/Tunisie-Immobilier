@@ -1,4 +1,6 @@
 import SwiftUI
+import UIKit
+import UniformTypeIdentifiers
 
 struct DepositView: View {
     private enum Stage {
@@ -25,6 +27,9 @@ struct DepositView: View {
     @State private var phone = ""
     @State private var code = ""
     @State private var draftID: String?
+    @State private var showingPhotoPicker = false
+    @State private var pendingPhoto: PhotoUpdate?
+    @State private var coverPreview: UIImage?
     @State private var challenge: SMSChallenge?
     @State private var nextSendAt: Date?
     @State private var busy = false
@@ -60,6 +65,7 @@ struct DepositView: View {
                     LabeledContent("Catégorie", value: category.name)
                     Text(title).font(.headline)
                     Text(description)
+                    photoPreview
                     LabeledContent("Prix", value: price + " TND")
                     LabeledContent("Commune", value: communes.first(where: { $0.id == commune })?.name ?? commune)
                     if let challenge {
@@ -83,6 +89,14 @@ struct DepositView: View {
         }
         .disabled(busy)
         .navigationTitle("Déposer une annonce")
+        .fileImporter(isPresented: $showingPhotoPicker, allowedContentTypes: [.jpeg, .png]) { result in
+            do {
+                try loadPhoto(at: result.get())
+                error = nil
+            } catch {
+                self.error = error.localizedDescription
+            }
+        }
         .task {
             if communes.isEmpty { await loadLocations() }
         }
@@ -123,6 +137,20 @@ struct DepositView: View {
                 TextField("Équipements séparés par des virgules", text: $amenities)
             }
         }
+        Section("Photo de couverture") {
+            photoPreview
+            Button(coverPreview == nil ? "Choisir une photo JPEG ou PNG" : "Changer la photo") {
+                showingPhotoPicker = true
+            }
+            Text("Facultative, 2 Mio maximum.")
+                .foregroundStyle(.secondary)
+            if coverPreview != nil {
+                Button("Retirer la photo", role: .destructive) {
+                    coverPreview = nil
+                    pendingPhoto = .remove
+                }
+            }
+        }
         Section("Téléphone") {
             HStack {
                 Text("+216")
@@ -132,6 +160,35 @@ struct DepositView: View {
             }
             Button("Recevoir le code") { perform(prepare) }
         }
+    }
+
+    @ViewBuilder private var photoPreview: some View {
+        if let coverPreview {
+            Image(uiImage: coverPreview)
+                .resizable()
+                .scaledToFit()
+                .frame(maxHeight: 240)
+                .accessibilityLabel("Aperçu de la photo de couverture")
+        }
+    }
+
+    private func loadPhoto(at url: URL) throws {
+        let scoped = url.startAccessingSecurityScopedResource()
+        defer { if scoped { url.stopAccessingSecurityScopedResource() } }
+        let maxBytes = 2 * 1024 * 1024
+        let file = try FileHandle(forReadingFrom: url)
+        defer { try? file.close() }
+        let bytes = try file.read(upToCount: maxBytes + 1) ?? Data()
+        guard bytes.count <= maxBytes else {
+            throw FormError("La photo dépasse 2 Mio.")
+        }
+        let isJPEG = bytes.starts(with: [0xff, 0xd8, 0xff])
+        let isPNG = bytes.starts(with: [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a])
+        guard (isJPEG || isPNG), let image = UIImage(data: bytes) else {
+            throw FormError("Choisis un fichier JPEG ou PNG lisible.")
+        }
+        coverPreview = image
+        pendingPhoto = .replace(bytes)
     }
 
     private func valuePicker(_ label: String, value: Binding<KnownValue>) -> some View {
@@ -175,6 +232,7 @@ struct DepositView: View {
         }
         let id = current.value.id
         let updated = try await api.update(id, input: listing, etag: current.requireETag())
+        pendingPhoto = nil
         _ = try await api.setPhone(id, phone: "+216" + number, etag: updated.requireETag())
         try await sendCode()
     }
@@ -240,7 +298,10 @@ struct DepositView: View {
             let values = amenities.split(separator: ",").map { cleaned(String($0)) }.filter { !$0.isEmpty }
             attributes = ListingAttributes(rooms: roomCount, guestCapacity: guestCount, amenities: Array(Set(values)).sorted())
         }
-        return ListingInput(category: category, title: cleaned(title), description: cleaned(description), priceMillimes: millimes, communeId: commune, attributes: attributes)
+        return ListingInput(
+            category: category, title: cleaned(title), description: cleaned(description),
+            priceMillimes: millimes, communeId: commune, attributes: attributes, photo: pendingPhoto
+        )
     }
 
     private func cleaned(_ value: String) -> String {
@@ -272,6 +333,8 @@ struct DepositView: View {
         phone = ""
         code = ""
         draftID = nil
+        coverPreview = nil
+        pendingPhoto = nil
         challenge = nil
         nextSendAt = nil
         error = nil
