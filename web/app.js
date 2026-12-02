@@ -5,7 +5,6 @@ const choices = {unknown:'Inconnue', yes:'Oui', no:'Non'};
 const tokens = {person:'dev-particulier', pro:'dev-pro', admin:'dev-admin'};
 const proOrganization = 'org_demo';
 const prices = new Intl.NumberFormat('fr-TN', {style:'currency', currency:'TND', maximumFractionDigits:3});
-const searchState = new URLSearchParams();
 let returnToListing;
 const returnReasons = {
   SMS_PROOF_EXPIRED:'La vérification SMS a expiré pendant la modération. Vérifie le téléphone puis soumets à nouveau l’annonce.',
@@ -147,19 +146,49 @@ function details(item) {
   if (item.category === 'guesthouse') return [values.rooms != null && `${values.rooms} chambres`, values.guestCapacity != null && `${values.guestCapacity} personnes`, values.amenities?.join(', ')].filter(Boolean).join(' · ');
   return [values.areaM2 != null && `${values.areaM2} m²`, values.usage || values.farmingType, values.buildability && `Constructibilité : ${choices[values.buildability]}`, values.irrigation && `Irrigation : ${choices[values.irrigation]}`].filter(Boolean).join(' · ');
 }
-function listingCard(item, searchId) {
-  return `<article class="card">${image(item)}<p class="pill">${escape(categoryLabels[item.category])}</p><h2>${escape(item.title)}</h2><p><strong>${escape(price(item))}</strong> · ${escape(locationText(item))}</p><p class="muted">${escape(details(item))}</p><a class="button secondary" data-listing-id="${escape(item.id)}" href="#fiche/${encodeURIComponent(item.id)}${searchId ? "/" + searchId : ""}" aria-label="Voir la fiche de ${escape(item.title)}">Voir la fiche</a></article>`;
+function searchFilters(query, labels) {
+  const values = new URLSearchParams();
+  const commune = query.get('communeId');
+  const category = query.get('category');
+  const sort = query.get('sort');
+  if (commune && Object.hasOwn(labels,commune)) values.set('communeId',commune);
+  if (category && Object.hasOwn(categoryLabels,category)) values.set('category',category);
+  if (['price_asc','price_desc'].includes(sort)) values.set('sort',sort);
+
+  for (const key of ['max','minAreaM2']) {
+    const raw = query.get(key);
+    const value = Number(raw);
+    if (raw?.trim() && Number.isFinite(value) && value >= 0
+      && (key !== 'max' || Number.isSafeInteger(Math.round(value * 1000)))) {
+      values.set(key,String(value));
+    }
+  }
+  if (category === 'agricultural_land') {
+    const irrigation = query.get('irrigation');
+    if (irrigation && Object.hasOwn(choices,irrigation)) values.set('irrigation',irrigation);
+  }
+  if (category === 'guesthouse') {
+    const capacity = Number(query.get('minGuestCapacity'));
+    if (Number.isSafeInteger(capacity) && capacity > 0) values.set('minGuestCapacity',String(capacity));
+  }
+  return values;
 }
-async function search() {
+function listingCard(item, searchId, filters) {
+  const path = `#fiche/${encodeURIComponent(item.id)}${searchId ? "/" + searchId : ""}`;
+  const href = route(path,Object.fromEntries(filters));
+  return `<article class="card">${image(item)}<p class="pill">${escape(categoryLabels[item.category])}</p><h2>${escape(item.title)}</h2><p><strong>${escape(price(item))}</strong> · ${escape(locationText(item))}</p><p class="muted">${escape(details(item))}</p><a class="button secondary" data-listing-id="${escape(item.id)}" href="${escape(href)}" aria-label="Voir la fiche de ${escape(item.title)}">Voir la fiche</a></article>`;
+}
+async function search(query) {
   const scope = screen;
   const labels = await communeList();
   if (scope !== screen) return;
+  let searchState = searchFilters(query,labels);
   setView(`${hero('Trouvez votre bien en Tunisie', 'Terrains, terrains agricoles et maisons d’hôtes.')}
     <form class="panel" id="search"><div class="grid">
       <label>Commune<select name="communeId">${options(labels, searchState.get('communeId'), 'Toutes les communes')}</select></label>
       <label>Catégorie<select name="category">${options(categoryLabels, searchState.get('category'), 'Toutes les catégories')}</select></label>
       <label>Prix maximum en DT<input name="max" type="number" min="0" step=".001" value="${escape(searchState.get('max'))}"></label>
-      <label>Surface minimale en m²<input name="minAreaM2" type="number" min="0" value="${escape(searchState.get('minAreaM2'))}"></label>
+      <label>Surface minimale en m²<input name="minAreaM2" type="number" min="0" step="any" value="${escape(searchState.get('minAreaM2'))}"></label>
       <label data-filter="agricultural_land">Irrigation<select name="irrigation">${options(choices, searchState.get('irrigation'), 'Indifférente')}</select></label>
       <label data-filter="guesthouse">Capacité minimale<input name="minGuestCapacity" type="number" min="1" value="${escape(searchState.get('minGuestCapacity'))}"></label>
       <label>Tri<select name="sort">${options({default:'Plus récentes',price_asc:'Prix croissant',price_desc:'Prix décroissant'}, searchState.get('sort'))}</select></label>
@@ -206,7 +235,7 @@ async function search() {
       const {data} = await api(route('/listings', {...filters, searchId:measuredId, platform:measuredId ? 'web' : '', sort:sort === 'default' ? '' : sort, maxPriceMillimes:max ? Math.round(Number(max)*1000) : '', cursor:append ? cursor : ''}));
       if (latest !== request || scope !== screen) return;
       cursor = data.nextCursor;
-      const html = data.items.map(item => listingCard(item, measuredId)).join('');
+      const html = data.items.map(item => listingCard(item, measuredId, searchState)).join('');
       if (append) results.insertAdjacentHTML('beforeend', html);
       else results.innerHTML = html || '<p>Aucune annonce ne correspond aux filtres.</p>';
       const count = results.querySelectorAll('article').length;
@@ -231,9 +260,10 @@ async function search() {
   form.elements.category.onchange = showFilters;
   showFilters();
   action(form, async data => {
-    [...searchState.keys()].forEach(key => searchState.delete(key));
-    for (const [key,value] of data) if (value) searchState.set(key,value);
-    searchId = crypto.randomUUID().replaceAll('-', '');
+    searchState = searchFilters(new URLSearchParams(data),labels);
+    const link = route('#recherche',Object.fromEntries(searchState));
+    if (location.hash !== link) history.pushState(null,'',link);
+    searchId = Array.from(crypto.getRandomValues(new Uint8Array(16)), byte => byte.toString(16).padStart(2,'0')).join('');
     await load();
   });
   main.querySelector('#reset').onclick = () => {
@@ -268,13 +298,14 @@ function bindListingMap(map) {
     container.querySelector('a').focus();
   };
 }
-async function publicDetail(id, searchId) {
+async function publicDetail(id, searchId, query) {
   const scope = screen;
   const {data:item} = await api(route(`/listings/${encodeURIComponent(id)}`,{searchId}));
   if (scope !== screen) return;
-  setView(`<article class="panel"><p><a href="#recherche">← Retour aux résultats</a></p><h1 tabindex="-1">${escape(item.title)}</h1>${listingPresentation(item,image(item,true))}</article>`);
+  const returnLink = route('#recherche',Object.fromEntries(query));
+  setView(`<article class="panel"><p><a id="return-to-results" href="${escape(returnLink)}">← Retour aux résultats</a></p><h1 tabindex="-1">${escape(item.title)}</h1>${listingPresentation(item,image(item,true))}</article>`);
   bindListingMap(item.map);
-  main.querySelector('a[href="#recherche"]').addEventListener('click', () => { returnToListing = id; });
+  main.querySelector('#return-to-results').addEventListener('click', () => { returnToListing = id; });
 }
 function field(name, label, value = '', type = 'text', rules = '') {
   return `<label>${label}<input name="${name}" type="${type}" value="${escape(value)}" ${rules}></label>`;
@@ -752,7 +783,11 @@ async function moderate(id, message = '', fromJournal = false) {
 }
 async function navigate() {
   const scope = ++screen;
-  const path = location.hash.slice(1).split('/').map(segment => {
+  const fragment = location.hash.slice(1);
+  const separator = fragment.indexOf('?');
+  const routeName = separator < 0 ? fragment : fragment.slice(0,separator);
+  const query = new URLSearchParams(separator < 0 ? '' : fragment.slice(separator + 1));
+  const path = routeName.split('/').map(segment => {
     try { return decodeURIComponent(segment); } catch { return segment; }
   });
   const [page, role, id] = path;
@@ -763,7 +798,7 @@ async function navigate() {
   }
   setView('<p role="status">Chargement…</p>',false);
   try {
-    if (page === 'fiche') await publicDetail(role, id);
+    if (page === 'fiche') await publicDetail(role, id, query);
     else if (page === 'deposer') {
       if (enrollment) await editDeposit(enrollment.role,enrollment.id);
       else await startDeposit();
@@ -774,7 +809,7 @@ async function navigate() {
     else if (page === 'moderation') await moderation();
     else if (page === 'journal-moderation') await moderationJournal();
     else if (page === 'examen') await moderate(role,'',id === 'journal');
-    else await search();
+    else await search(query);
   } catch (error) {
     if (scope !== screen) return;
     setView(`<section class="panel"><h1 tabindex="-1">Page indisponible</h1><p role="alert">${escape(feedback(error))}</p><button id="retry">Réessayer</button></section>`);
