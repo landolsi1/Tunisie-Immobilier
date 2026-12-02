@@ -390,11 +390,44 @@ async function ownerList(role) {
   main.querySelector('#new-listing').onclick = () => {submitterRole = role; enrollment = null;};
   await load();
 }
+function moderationDuration(milliseconds) {
+  if (milliseconds == null) return '—';
+  if (milliseconds < 60000) return '< 1 min';
+  const minutes = Math.round(milliseconds / 60000);
+  const hours = Math.floor(minutes / 60);
+  return hours ? `${hours} h ${minutes % 60} min` : `${minutes} min`;
+}
 async function moderation() {
   const scope = screen;
-  setView(`${hero('Modération')}<form class="panel"><label>État<select name="status">${options(statusLabels,'pending')}</select></label>${notice()}</form><div id="queue"></div><button class="secondary" id="admin-more" hidden>Charger les suivantes</button>`);
+  setView(`${hero('Modération')}<section class="panel" aria-labelledby="metrics-title"><h2 id="metrics-title">Suivi de la modération</h2><label>Période<select id="metrics-period"><option value="7">7 derniers jours</option><option value="30">30 derniers jours</option></select></label><div id="metrics" aria-live="polite"></div></section><form class="panel"><label>État<select name="status">${options(statusLabels,'pending')}</select></label>${notice()}</form><div id="queue"></div><button class="secondary" id="admin-more" hidden>Charger les suivantes</button>`);
   const form = main.querySelector('form');
   const more = main.querySelector('#admin-more');
+  const period = main.querySelector('#metrics-period');
+  const metrics = main.querySelector('#metrics');
+  let metricsRequest = 0;
+  async function loadMetrics() {
+    const latest = ++metricsRequest;
+    metrics.textContent = 'Chargement des indicateurs…';
+    try {
+      const {data} = await api(route('/admin/moderation-metrics',{days:period.value}),{role:'admin'});
+      if (scope !== screen || latest !== metricsRequest) return;
+      const decisions = data.approved + data.refused;
+      const approvalRate = decisions ? Math.round(data.approved * 100 / decisions) + ' %' : '—';
+      const figures = [
+        ['En attente actuellement', data.pending],
+        ['Approuvées', data.approved],
+        ['Refusées', data.refused],
+        ['Taux d’approbation', approvalRate],
+        ['Délai médian', moderationDuration(data.medianMs)],
+        ['90 % traitées en', moderationDuration(data.p90Ms)],
+      ];
+      metrics.innerHTML = `<dl class="grid">${figures.map(([label, value]) => `<div><dt>${label}</dt><dd>${escape(value)}</dd></div>`).join('')}</dl><p class="muted">${data.delaySamples} décision(s) avec délai mesurable.</p>`;
+    } catch (error) {
+      if (scope === screen && latest === metricsRequest) metrics.textContent = feedback(error);
+    }
+  }
+  period.onchange = loadMetrics;
+  void loadMetrics();
   let cursor;
   let request = 0;
   async function load(append = false) {

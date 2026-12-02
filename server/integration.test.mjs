@@ -51,6 +51,14 @@ test('publication modérée, droits, audit, retrait et stockage durable', async 
     return { data, etag:response.headers.get('etag') };
   }
   const personal = { role:'particulier' }, admin = { role:'admin' };
+  const metricsPath = '/admin/moderation-metrics';
+  await call(metricsPath,401);
+  await call(metricsPath,403,personal);
+  await call(metricsPath + '?days=1',422,admin);
+  const emptyMetrics = (await call(metricsPath,200,admin)).data;
+  assert.equal(emptyMetrics.approved,0);
+  assert.equal(emptyMetrics.medianMs,null);
+
   const draft = await call('/me/listings',201,{ ...personal, body:{ category:'agricultural_land' }, key:'draft-1' });
   assert.equal((await call('/me/listings',201,{ ...personal, body:{ category:'agricultural_land' }, key:'draft-1' })).data.id,draft.data.id);
   const own = '/me/listings/' + draft.data.id, publicPath = '/listings/' + draft.data.id, mod = '/admin/listings/' + draft.data.id;
@@ -91,11 +99,20 @@ test('publication modérée, droits, audit, retrait et stockage durable', async 
   await call(verify,409,{ ...personal, etag:confirmed.etag, body:{ code:'123456' } });
   const pending = await call(own + '/submit',200,{ ...personal, etag:confirmed.etag, body:{} });
   assert.equal(pending.data.status,'pending');
+  assert.equal((await call(metricsPath,200,admin)).data.pending,1);
   assert.ok((await call('/admin/listings?status=pending',200,admin)).data.items.some(item => item.id === draft.data.id));
   const review = await call(mod,200,admin);
   await checkPhoto(mod + '/photo',200,'admin');
   const published = await call(mod + '/decisions',200,{ ...admin, etag:review.etag, body:{ decision:'approve' } });
   await call(mod + '/decisions',412,{ ...admin, etag:review.etag, body:{ decision:'refuse', reason:'Motif de test' } });
+  const metrics = (await call(metricsPath + '?days=30',200,admin)).data;
+  assert.equal(metrics.days,30);
+  assert.equal(metrics.pending,0);
+  assert.equal(metrics.approved,1);
+  assert.equal(metrics.refused,0);
+  assert.equal(metrics.delaySamples,1);
+  assert.ok(metrics.medianMs >= 0);
+  assert.equal(metrics.p90Ms,metrics.medianMs);
   const viewed = await call(publicPath,200);
   assert.deepEqual(viewed.data.photos,['/v1' + publicPath + '/photo']);
   await checkPhoto(publicPath + '/photo',200);
@@ -117,6 +134,7 @@ test('publication modérée, droits, audit, retrait et stockage durable', async 
   const removed = await call(own,200,{ ...personal, etag:current.etag, method:'PATCH', body:{ photo:null } });
   assert.deepEqual(removed.data.photos,[]);
   await checkPhoto(own + '/photo',404,'particulier');
+  assert.equal((await call(metricsPath,200,admin)).data.approved,1);
   const audit = await call(mod + '/transitions',200,admin);
   assert.deepEqual(audit.data.items.map(item => item.newStatus),['withdrawn','published','pending']);
 });

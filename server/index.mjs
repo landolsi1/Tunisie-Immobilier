@@ -220,6 +220,38 @@ function expirePending() {
     touch(l);
   }
 }
+function moderationMetrics(query) {
+  const days = Number(query.get('days') ?? 7);
+  if (![7,30].includes(days)) validate('days','INVALID_PERIOD');
+  const end = Date.now();
+  const start = end - days * 86400000;
+  const submissions = new Map();
+  const delays = [];
+  let approved = 0;
+  let refused = 0;
+  for (const row of db.prepare('SELECT listing_id, data FROM transitions ORDER BY rowid').iterate()) {
+    const { newStatus, oldStatus, occurredAt } = JSON.parse(row.data);
+    const time = Date.parse(occurredAt);
+    if (newStatus === 'pending') submissions.set(row.listing_id, time);
+    if (oldStatus !== 'pending') continue;
+    const submitted = submissions.get(row.listing_id);
+    submissions.delete(row.listing_id);
+    if (time < start || time > end) continue;
+    if (newStatus === 'published') approved++;
+    else if (newStatus === 'refused') refused++;
+    else continue;
+    if (Number.isFinite(submitted) && submitted <= time) delays.push(time - submitted);
+  }
+  delays.sort((a,b) => a - b);
+  const middle = Math.floor(delays.length / 2);
+  return {
+    days, from: new Date(start).toISOString(), asOf: new Date(end).toISOString(),
+    pending: all().filter(listing => listing.status === 'pending').length,
+    approved, refused, delaySamples: delays.length,
+    medianMs: delays.length ? (delays[middle] + delays[Math.floor((delays.length - 1) / 2)]) / 2 : null,
+    p90Ms: delays.length ? delays[Math.ceil(delays.length * 0.9) - 1] : null,
+  };
+}
 function operation(req, url, body) {
   const { method, headers } = req;
   const path = url.pathname.slice(4).replace(/\/$/, '').split('/');
@@ -239,11 +271,13 @@ function operation(req, url, body) {
     fail(404,'NOT_FOUND');
   }
   const [scope, collection, id, action, challengeId, suffix] = path;
-  if (!['admin','me'].includes(scope) || collection !== 'listings') fail(404,'NOT_FOUND');
+  const metricsRoute = method === 'GET' && scope === 'admin' && collection === 'moderation-metrics' && path.length === 2;
+  if (!metricsRoute && (!['admin','me'].includes(scope) || collection !== 'listings')) fail(404,'NOT_FOUND');
   const token = headers.authorization?.match(/^Bearer (.+)$/i)?.[1];
   const user = token && Object.hasOwn(users,token) ? users[token] : null;
   if (!user) fail(401,'UNAUTHENTICATED');
   if (scope === 'admin' && !user.admin) fail(403,'FORBIDDEN');
+  if (metricsRoute) return result(moderationMetrics(query));
   const l = id && load(id);
   if (id && (!l || (scope === 'me' && !own(l,user)))) fail(404,'NOT_FOUND');
   if (method === 'GET') {

@@ -18,12 +18,15 @@ Version 0.1, proposition pour intégration web, Android et iOS. Exemples fictifs
 | `POST /me/listings/{id}/sms-challenges/{challengeId}/verify` | Demandeur autorisé | Corps `{"code":"123456"}`. Retour `200` avec la fiche privée actualisée. |
 | `POST /me/listings/{id}/submit` | Titulaire ou membre pro actif | Valide les champs de publication, la preuve SMS du demandeur et inscrit l’annonce en modération. |
 | `POST /me/listings/{id}/withdraw` | Titulaire ou membre pro actif | Retire une annonce en modération ou publiée. |
+| `GET /admin/moderation-metrics?days=7` | Admin | Stock actuel et indicateurs agrégés sur 7 ou 30 jours glissants. |
 | `GET /admin/listings?status=pending` | Admin | File par date de soumission croissante, identifiant en départage. |
 | `GET /admin/listings/{id}` | Admin | Brouillon soumis à modération, tel que revu, avec statut, preuve SMS résumée et `ETag`. |
 | `GET /admin/listings/{id}/transitions` | Admin | Historique paginé avec acteur, date, transition et motif le cas échéant. |
 | `POST /admin/listings/{id}/decisions` | Admin | Corps `{"decision":"approve"}`, `{"decision":"refuse","reason":"…"}` ou `{"decision":"withdraw","reason":"…"}`. Refus et retrait admin exigent un motif non vide. |
 
 Les routes privées utilisent une session authentifiée ou un jeton Bearer. Le serveur lit l’identité depuis la session et contrôle les droits sur chaque mutation. Un identifiant d’annonce hors périmètre donne `404`. Un rôle admin manquant pour une route admin donne `403`. Les clients ne choisissent ni le propriétaire, ni l’acteur d’audit, ni l’état de publication. Les listes renvoient `{"items":[],"nextCursor":null}`, avec `limit` de 20 par défaut et 100 maximum. Recherche triée par date de publication décroissante puis identifiant décroissant. Les tris alternatifs proposés `price_asc` et `price_desc` départagent par identifiant. Un curseur est opaque et lié aux filtres et au tri.
+
+Le suivi de la modération renvoie `days`, `from`, `asOf`, le stock actuel `pending`, les nombres de décisions `approved` et `refused`, et les délais `medianMs`, `p90Ms` et `delaySamples`. Chaque délai part de la soumission du cycle courant et se termine à l’approbation ou au refus. Le retrait et l’expiration ne comptent pas comme décisions. Les délais valent `null` en l’absence de décisions chronométrables. Le taux d’approbation se calcule en divisant les approbations par le total des approbations et des refus.
 
 ## Représentations
 
