@@ -5,7 +5,7 @@ import { readFile, realpath } from 'node:fs/promises';
 import { extname, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-const webRoot = fileURLToPath(new URL('../web/', import.meta.url)).replace(/\/$/, '');
+const webRoot = resolve(fileURLToPath(new URL('../web/', import.meta.url)));
 const db = new DatabaseSync(process.env.DB_PATH ?? fileURLToPath(new URL('tunisie.sqlite', import.meta.url)));
 db.exec(`
   PRAGMA journal_mode = WAL;

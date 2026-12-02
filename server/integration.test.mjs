@@ -4,6 +4,7 @@ import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { once } from 'node:events';
+import { fileURLToPath } from 'node:url';
 import test from 'node:test';
 
 test('publication modérée, droits, audit, retrait et stockage durable', async t => {
@@ -17,7 +18,7 @@ test('publication modérée, droits, audit, retrait et stockage durable', async 
   }
   t.after(async () => { await stop(); await rm(folder, { recursive: true, force: true }); });
   async function start() {
-    child = spawn(process.execPath, [new URL('./index.mjs', import.meta.url).pathname], {
+    child = spawn(process.execPath, [fileURLToPath(new URL('./index.mjs', import.meta.url))], {
       env: { ...process.env, HOST: '127.0.0.1', PORT: '0', DB_PATH: join(folder, 'test.sqlite') },
       stdio: ['ignore','pipe','inherit'],
     });
@@ -30,6 +31,14 @@ test('publication modérée, droits, audit, retrait et stockage durable', async 
     return 'http://127.0.0.1:' + port + '/v1';
   }
   let api = await start();
+  const home = new URL('/', api);
+  for (const [path, contentType] of [['/', 'text/html'], ['/app.js', 'text/javascript'], ['/style.css', 'text/css']]) {
+    const response = await fetch(new URL(path, home));
+    assert.equal(response.status, 200, path);
+    assert.match(response.headers.get('content-type'), new RegExp('^' + contentType));
+    const contents = await response.text();
+    if (path === '/') assert.match(contents, /<title>Tunisie Immobilier<\/title>/);
+  }
   async function call(path, status, { role, etag, body, method = body === undefined ? 'GET' : 'POST', key } = {}) {
     const headers = {};
     if (role) headers.Authorization = 'Bearer dev-' + role;
