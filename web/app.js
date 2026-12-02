@@ -400,22 +400,61 @@ function moderationDuration(milliseconds) {
   const hours = Math.floor(minutes / 60);
   return hours ? `${hours} h ${minutes % 60} min` : `${minutes} min`;
 }
+function downloadMetrics(data, platform, category) {
+  const decisions = data.approved + data.refused;
+  const rows = [
+    ['Début de période (UTC)', data.from],
+    ['Date du relevé (UTC)', data.asOf],
+    ['Période (jours)', data.days],
+    ['Plateforme (recherche uniquement)', platform || 'Toutes'],
+    ['Catégorie (recherche uniquement)', category || 'Toutes'],
+    [],
+    ['Section', 'Indicateur', 'Valeur', 'Unité', 'Numérateur', 'Dénominateur'],
+    ['Modération', 'En attente actuellement', data.pending, 'annonces'],
+    ['Modération', 'Approuvées', data.approved, 'annonces'],
+    ['Modération', 'Refusées', data.refused, 'annonces'],
+    ['Modération', 'Taux d’approbation', decisions ? Math.round(data.approved * 100 / decisions) : '', '%', data.approved, decisions],
+    ['Modération', 'Délai médian', data.medianMs, 'ms'],
+    ['Modération', '90 % traitées en', data.p90Ms, 'ms'],
+    ['Modération', 'Décisions avec délai mesurable', data.delaySamples, 'décisions'],
+    ['Recherche et fiches', 'Recherches abouties', data.search.searches, 'recherches'],
+  ];
+  for (const [section, label, completed, eligible] of [
+    ['Dépôt et SMS', 'Brouillons soumis sous 7 jours', data.deposit.drafts.completed, data.deposit.drafts.eligible],
+    ['Dépôt et SMS', 'Dépôts vérifiés sous 24 h', data.deposit.sms.completed, data.deposit.sms.eligible],
+    ['Recherche et fiches', 'Sans résultat', data.search.withoutResults, data.search.searches],
+    ['Recherche et fiches', 'Avec une fiche ouverte sous 30 min', data.search.withDetail, data.search.searches],
+  ]) {
+    rows.push([section, label, eligible ? Math.round(completed * 100 / eligible) : '', '%', completed, eligible]);
+  }
+  const csv = rows.map(row => row.map(value => '"' + String(value ?? '').replaceAll('"','""') + '"').join(';')).join('\r\n');
+  const url = URL.createObjectURL(new Blob(['\uFEFF',csv,'\r\n'],{type:'text/csv;charset=utf-8'}));
+  const link = document.createElement('a');
+  link.href = url;
+  link.download = `tunisie-immobilier-indicateurs-${data.asOf.slice(0,10)}.csv`;
+  link.click();
+  setTimeout(() => URL.revokeObjectURL(url),1000);
+}
 async function moderation() {
   const scope = screen;
-  setView(`${hero('Modération')}<section class="panel" aria-labelledby="metrics-title"><h2 id="metrics-title">Suivi de la modération</h2><label>Période<select id="metrics-period"><option value="7">7 derniers jours</option><option value="30">30 derniers jours</option></select></label><div id="metrics" aria-live="polite"></div></section><form class="panel"><label>État<select name="status">${options(statusLabels,'pending')}</select></label>${notice()}</form><div id="queue"></div><button class="secondary" id="admin-more" hidden>Charger les suivantes</button>`);
+  setView(`${hero('Modération')}<section class="panel" aria-labelledby="metrics-title"><h2 id="metrics-title">Suivi de la modération</h2><label>Période<select id="metrics-period"><option value="7">7 derniers jours</option><option value="30">30 derniers jours</option></select></label><p><button class="secondary" type="button" id="export-metrics" disabled>Exporter en CSV</button></p><div id="metrics" aria-live="polite"></div></section><form class="panel"><label>État<select name="status">${options(statusLabels,'pending')}</select></label>${notice()}</form><div id="queue"></div><button class="secondary" id="admin-more" hidden>Charger les suivantes</button>`);
   const form = main.querySelector('form');
   const more = main.querySelector('#admin-more');
   const period = main.querySelector('#metrics-period');
   const metrics = main.querySelector('#metrics');
+  const exportButton = main.querySelector('#export-metrics');
   let metricsRequest = 0;
   let metricsPlatform = '';
   let metricsCategory = '';
   async function loadMetrics() {
     const latest = ++metricsRequest;
+    exportButton.disabled = true;
     metrics.textContent = 'Chargement des indicateurs…';
     try {
       const {data} = await api(route('/admin/moderation-metrics',{days:period.value, platform:metricsPlatform, category:metricsCategory}),{role:'admin'});
       if (scope !== screen || latest !== metricsRequest) return;
+      exportButton.onclick = () => downloadMetrics(data, metricsPlatform, metricsCategory);
+      exportButton.disabled = false;
       const decisions = data.approved + data.refused;
       const approvalRate = decisions ? Math.round(data.approved * 100 / decisions) + ' %' : '—';
       const figures = [
