@@ -27,6 +27,11 @@ import org.json.JSONObject;
 import java.io.InputStream;
 import java.math.BigDecimal;
 import java.text.NumberFormat;
+import java.time.Instant;
+import java.time.ZoneId;
+import java.time.format.DateTimeFormatter;
+import java.time.format.FormatStyle;
+import java.util.function.Consumer;
 import java.util.UUID;
 import java.util.ArrayList;
 import java.util.LinkedHashSet;
@@ -40,6 +45,8 @@ public final class MainActivity extends Activity {
     private static final String[] LABELS = {"Terrain", "Terrain agricole", "Maison d’hôtes"};
     private static final String[] CHOICES = {"yes", "no", "unknown"};
     private static final String[] CHOICE_LABELS = {"Oui", "Non", "Inconnu"};
+    private static final DateTimeFormatter HISTORY_TIME = DateTimeFormatter.ofLocalizedDateTime(FormatStyle.MEDIUM, FormatStyle.SHORT)
+        .withLocale(Locale.FRANCE).withZone(ZoneId.of("Africa/Tunis"));
 
     private final Api api = new Api();
     private final ExecutorService executor = Executors.newSingleThreadExecutor();
@@ -47,6 +54,7 @@ public final class MainActivity extends Activity {
     private LinearLayout content;
     private ScrollView scroll;
     private LinearLayout searchPage;
+    private Runnable backAction;
     private TextView status;
     private String draftId;
     private String etag;
@@ -76,7 +84,9 @@ public final class MainActivity extends Activity {
 
     @Override public void onBackPressed() {
         if (busy) return;
-        if (content == searchPage) {
+        if (backAction != null) {
+            backAction.run();
+        } else if (content == searchPage) {
             super.onBackPressed();
         } else {
             showSearch();
@@ -120,11 +130,82 @@ public final class MainActivity extends Activity {
             search.setText("Charger les communes");
         }
         button(draftId == null ? "Déposer une annonce" : "Reprendre le dépôt", this::openDeposit);
+        button("Mes annonces", this::showOwnerListings);
         addStatus();
         LinearLayout results = new LinearLayout(this);
         results.setOrientation(LinearLayout.VERTICAL);
         results.setTag("results");
         content.addView(results);
+    }
+
+    private void showOwnerListings() {
+        screen("Mes annonces");
+        backAction = this::showSearch;
+        button("Retour à la recherche", backAction);
+        addStatus();
+        loadOwnerPage("/me/listings", null, null, "Aucune annonce pour le moment.", listing ->
+            button(listingTitle(listing) + "\n" + listingStatus(listing.optString("status")), () -> showOwnerHistory(listing)));
+    }
+
+    private void showOwnerHistory(JSONObject listing) {
+        screen(listingTitle(listing));
+        backAction = this::showOwnerListings;
+        button("Retour à mes annonces", backAction);
+        text(content, listingStatus(listing.optString("status")), 18);
+        text(content, "Historique", 20).setAccessibilityHeading(true);
+        addStatus();
+        String path = "/me/listings/" + Uri.encode(listing.optString("id")) + "/transitions";
+        loadOwnerPage(path, null, null, "Aucun changement d’état enregistré.", entry -> {
+            String date = HISTORY_TIME.format(Instant.parse(entry.optString("occurredAt")));
+            String transition = listingStatus(entry.optString("oldStatus")) + " → " + listingStatus(entry.optString("newStatus"));
+            text(content, date + " · " + transition, 16);
+            String reason = entry.isNull("reason") ? "" : entry.optString("reason");
+            if (!reason.isEmpty()) {
+                if ("SMS_PROOF_EXPIRED".equals(reason)) reason = "La vérification SMS a expiré pendant la modération.";
+                else if ("PHONE_CHANGED".equals(reason)) reason = "Le numéro de téléphone a changé.";
+                text(content, "Motif : " + reason, 16);
+            }
+        });
+    }
+
+    private void loadOwnerPage(String path, String cursor, Button more, String empty, Consumer<JSONObject> render) {
+        String query = cursor == null ? "" : "?cursor=" + Uri.encode(cursor);
+        run(() -> api.call("GET", path + query, null, null).body, page -> {
+            if (more != null) content.removeView(more);
+            JSONArray items = page.optJSONArray("items");
+            if (items == null || items.length() == 0) {
+                if (cursor == null) text(content, empty, 16);
+                return;
+            }
+            for (int i = 0; i < items.length(); i++) {
+                JSONObject item = items.optJSONObject(i);
+                if (item != null) render.accept(item);
+            }
+            if (!page.isNull("nextCursor")) {
+                String next = page.optString("nextCursor");
+                Button nextPage = new Button(this);
+                nextPage.setAllCaps(false);
+                nextPage.setText("Afficher la suite");
+                nextPage.setOnClickListener(view -> loadOwnerPage(path, next, nextPage, empty, render));
+                content.addView(nextPage);
+            }
+        });
+    }
+
+    private static String listingTitle(JSONObject listing) {
+        String title = listing.optString("title");
+        return title.isEmpty() ? "Annonce sans titre" : title;
+    }
+
+    private static String listingStatus(String status) {
+        switch (status) {
+            case "draft": return "Brouillon";
+            case "pending": return "En modération";
+            case "published": return "Publiée";
+            case "refused": return "Refusée";
+            case "withdrawn": return "Retirée";
+            default: return "État inconnu";
+        }
     }
 
     private void loadResults(String category, String commune, String cursor, Button more, String searchId) {
@@ -452,6 +533,7 @@ public final class MainActivity extends Activity {
                 etag = null;
                 screen("Annonce en modération");
                 text(content, "Tu pourras retrouver cette annonce dans la recherche après son approbation.", 16);
+                button("Mes annonces", this::showOwnerListings);
                 button("Retour à la recherche", this::showSearch);
             }));
         button("Retour à la recherche", this::showSearch);
@@ -568,6 +650,7 @@ public final class MainActivity extends Activity {
     }
 
     private void screen(String title) {
+        backAction = null;
         scroll = new ScrollView(this);
         screenContent(title);
         scroll.addView(content);

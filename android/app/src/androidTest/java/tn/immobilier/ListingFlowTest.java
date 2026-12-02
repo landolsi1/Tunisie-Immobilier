@@ -33,7 +33,6 @@ import static androidx.test.espresso.matcher.ViewMatchers.withText;
 import static org.hamcrest.Matchers.startsWith;
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
-import static org.junit.Assert.assertTrue;
 
 @RunWith(AndroidJUnit4.class)
 public class ListingFlowTest {
@@ -82,7 +81,14 @@ public class ListingFlowTest {
             .body.getJSONArray("items").getJSONObject(0);
         assertEquals("Terrain recette Android", pending.getString("title"));
         assertFalse(api.call("GET", "/listings", null, null).body.toString().contains(pending.getString("id")));
-        approve(pending.getString("id"));
+        press("Mes annonces");
+        String title = pending.getString("title");
+        waitFor(withText(title + "\nEn modération"));
+        press(title + "\nEn modération");
+        waitFor(withText("Historique"));
+        decide(pending.getString("id"), new JSONObject().put("decision", "approve"));
+        press("Retour à mes annonces");
+        waitFor(withText(title + "\nPubliée"));
 
         press("Retour à la recherche");
         press("Rechercher");
@@ -91,6 +97,12 @@ public class ListingFlowTest {
         onView(result).perform(click());
         waitFor(withText("Dossier fictif de recette"));
         onView(withText("Terrain recette Android")).check(matches(isDisplayed()));
+        decide(pending.getString("id"), new JSONObject().put("decision", "withdraw").put("reason", "Dossier en double."));
+        androidx.test.espresso.Espresso.pressBack();
+        press("Mes annonces");
+        waitFor(withText(title + "\nRetirée"));
+        press(title + "\nRetirée");
+        waitFor(withText("Motif : Dossier en double."));
     }
 
     private static void press(String label) {
@@ -133,7 +145,7 @@ public class ListingFlowTest {
         throw new AssertionError("Vue introuvable : " + view, last);
     }
 
-    private static void approve(String id) throws Exception {
+    private static void decide(String id, JSONObject payload) throws Exception {
         URL resource = new URL("http://10.0.2.2:3000/v1/admin/listings/" + id);
         HttpURLConnection review = (HttpURLConnection) resource.openConnection();
         review.setRequestProperty("Authorization", "Bearer dev-admin");
@@ -152,9 +164,9 @@ public class ListingFlowTest {
         decision.setDoOutput(true);
         try {
             try (java.io.OutputStream body = decision.getOutputStream()) {
-                body.write("{\"decision\":\"approve\"}".getBytes(StandardCharsets.UTF_8));
+                body.write(payload.toString().getBytes(StandardCharsets.UTF_8));
             }
-            assertTrue("Approbation administrateur", decision.getResponseCode() == 200);
+            assertEquals(200, decision.getResponseCode());
         } finally {
             decision.disconnect();
         }
