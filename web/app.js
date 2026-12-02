@@ -4,7 +4,11 @@ const statusLabels = {draft:'Brouillon', pending:'En modération', published:'Pu
 const choices = {unknown:'Inconnue', yes:'Oui', no:'Non'};
 const searchSortLabels = {default:'Plus récentes',price_asc:'Prix croissant',price_desc:'Prix décroissant'};
 const tokens = {person:'dev-particulier', pro:'dev-pro', admin:'dev-admin'};
-const proOrganization = 'org_demo';
+let session;
+let signInReturn = '';
+function currentOrganization() {
+  return session?.mode === 'demo' ? 'org_demo' : session?.account?.organizationId;
+}
 const prices = new Intl.NumberFormat('fr-TN', {style:'currency', currency:'TND', maximumFractionDigits:3});
 let returnToListing;
 const returnReasons = {
@@ -35,7 +39,7 @@ function randomEventId() {
 }
 async function api(path, {role, method = 'GET', body, etag} = {}) {
   const headers = {Accept:'application/json'};
-  if (role) headers.Authorization = `Bearer ${tokens[role]}`;
+  if (role && session?.mode === 'demo') headers.Authorization = `Bearer ${tokens[role]}`;
   if (etag) headers['If-Match'] = etag;
   if (method === 'POST') headers['Idempotency-Key'] = randomEventId();
   if (body !== undefined) headers['Content-Type'] = 'application/json';
@@ -70,6 +74,8 @@ function feedback(error) {
     SMS_ATTEMPTS_EXHAUSTED:'Nombre d’essais atteint. Demande un nouveau code.',
     SMS_RATE_LIMIT:'Trop de demandes de code. Réessaie après le délai indiqué.',
     SMS_SERVICE_UNAVAILABLE:'Le service de vérification est indisponible. Réessaie plus tard.',
+    UNAUTHENTICATED:'Connecte-toi pour accéder à cet espace.',
+    FORBIDDEN:'Ce compte n’a pas accès à cet espace.',
     PHONE_VERIFICATION_REQUIRED:'Vérifie le téléphone avant de continuer.',
     STALE_VERSION:'Cette annonce a changé. Recharge sa fiche avant de continuer.'
   };
@@ -114,7 +120,8 @@ async function showPrivatePhoto(item, role) {
   const url = item.photos?.[0];
   if (!target || !url) return;
   try {
-    const response = await fetch(url, {headers:{Authorization:`Bearer ${tokens[role]}`}});
+    const headers = session?.mode === 'demo' ? {Authorization:`Bearer ${tokens[role]}`} : {};
+    const response = await fetch(url, {headers});
     if (!response.ok) throw new Error();
     const source = URL.createObjectURL(await response.blob());
     const photo = document.createElement('img');
@@ -507,11 +514,12 @@ function depositPanel(title, body) {
   setView(`<section class="panel"><h1 tabindex="-1">${escape(title)}</h1>${body}</section>`);
 }
 async function startDeposit() {
-  depositPanel('Déposer une annonce', `<form id="deposit">${pick('role','Déposer en tant que',{person:'Particulier',pro:'Professionnel'}, submitterRole)}${pick('category','Catégorie',categoryLabels,'land')}${notice()}<button>Continuer</button></form>`);
+  const roles = currentOrganization() ? pick('role','Déposer en tant que',{person:'Particulier',pro:'Professionnel'}, submitterRole) : '';
+  depositPanel('Déposer une annonce', `<form id="deposit">${roles}${pick('category','Catégorie',categoryLabels,'land')}${notice()}<button>Continuer</button></form>`);
   action(main.querySelector('form'), async data => {
     const role = ownerRole(data.get('role'));
     const body = {category:data.get('category')};
-    if (role === 'pro') body.organizationId = proOrganization;
+    if (role === 'pro') body.organizationId = currentOrganization();
     const record = await api('/me/listings',{role, method:'POST', body});
     enrollment = {id:record.data.id, role};
     location.hash = `#modifier/${role}/${encodeURIComponent(record.data.id)}`;
@@ -614,14 +622,15 @@ function previewStep(record, role) {
 async function ownerList(role) {
   const scope = screen;
   const title = role === 'pro' ? 'Espace professionnel' : 'Mes annonces';
-  setView(`${hero(title, role === 'pro' ? 'Organisation de démonstration' : '')}<form class="panel"><div class="row"><a class="button" id="new-listing" href="#deposer">Nouvelle annonce</a><label>État<select name="status">${options(statusLabels,'','Tous les états')}</select></label></div>${notice()}</form><div id="owners"></div><button id="owner-more" class="secondary" hidden>Charger les suivantes</button>`);
+  const organizationLabel = session.mode === 'demo' ? 'Organisation de démonstration' : 'Organisation ' + currentOrganization();
+  setView(`${hero(title, role === 'pro' ? organizationLabel : '')}<form class="panel"><div class="row"><a class="button" id="new-listing" href="#deposer">Nouvelle annonce</a><label>État<select name="status">${options(statusLabels,'','Tous les états')}</select></label></div>${notice()}</form><div id="owners"></div><button id="owner-more" class="secondary" hidden>Charger les suivantes</button>`);
   const form = main.querySelector('form');
   const more = main.querySelector('#owner-more');
   let cursor;
   let request = 0;
   async function load(append = false) {
     const latest = ++request;
-    const {data} = await api(route('/me/listings',{organizationId:role === 'pro' ? proOrganization : '', status:form.elements.status.value, cursor:append ? cursor : ''}),{role});
+    const {data} = await api(route('/me/listings',{organizationId:role === 'pro' ? currentOrganization() : '', status:form.elements.status.value, cursor:append ? cursor : ''}),{role});
     if (scope !== screen || latest !== request) return;
     cursor = data.nextCursor;
     more.hidden = !cursor;
@@ -949,6 +958,49 @@ async function moderate(id, message = '', fromJournal = false) {
     if (scope === screen) await moderate(id,outcome,fromJournal);
   });
 }
+function syncAccountNavigation() {
+  const demo = session?.mode === 'demo';
+  const signedIn = Boolean(session?.account);
+  const links = {
+    deposer:demo || signedIn,
+    'mes-annonces':demo || signedIn,
+    'espace-pro':Boolean(currentOrganization()),
+    moderation:demo || Boolean(session?.account?.admin),
+    compte:session?.mode === 'accounts',
+  };
+  for (const [page,visible] of Object.entries(links)) {
+    document.querySelector(`nav a[href="#${page}"]`).hidden = !visible;
+  }
+}
+function showAccount() {
+  if (session.mode === 'demo') {
+    depositPanel('Compte', '<p>Cette instance utilise les comptes de démonstration.</p>');
+    return;
+  }
+  if (session.account) {
+    depositPanel('Mon compte', `<p>${escape(session.account.email)}</p><form>${notice()}<button>Se déconnecter</button></form>`);
+    action(main.querySelector('form'), async () => {
+      await api('/auth/logout',{method:'POST'});
+      session = null;
+      enrollment = null;
+      submitterRole = 'person';
+      signInReturn = '';
+      location.hash = '#recherche';
+    });
+    return;
+  }
+  depositPanel('Connexion', `<form>
+    <label>Adresse courriel<input name="email" type="email" maxlength="254" autocomplete="username" required></label>
+    <label>Mot de passe<input name="password" type="password" maxlength="128" autocomplete="current-password" required></label>
+    ${notice()}<button>Se connecter</button></form>`);
+  action(main.querySelector('form'), async data => {
+    await api('/auth/login',{method:'POST',body:{email:data.get('email'),password:data.get('password')}});
+    session = null;
+    const destination = signInReturn || '#mes-annonces';
+    signInReturn = '';
+    location.hash = destination;
+  });
+}
 async function navigate() {
   const scope = ++screen;
   const fragment = location.hash.slice(1);
@@ -966,7 +1018,31 @@ async function navigate() {
   }
   setView('<p role="status">Chargement…</p>',false);
   try {
-    if (page === 'fiche') await publicDetail(role, id, query);
+    const restricted = ['deposer','mes-annonces','espace-pro','moderation','compte'].includes(home);
+    if (!session || restricted) {
+      try {
+        const {data} = await api('/auth/session');
+        if (scope !== screen) return;
+        session = data;
+      } catch (error) {
+        if (restricted) throw error;
+      }
+    }
+    if (scope !== screen) return;
+    syncAccountNavigation();
+    if (restricted && home !== 'compte' && session?.mode === 'accounts') {
+      if (!session.account) {
+        signInReturn = location.hash;
+        location.hash = '#compte';
+        return;
+      }
+      if ((home === 'moderation' && !session.account.admin) || (home === 'espace-pro' && !session.account.organizationId)) {
+        depositPanel('Accès réservé', '<p>Ce compte n’a pas accès à cet espace.</p><p><a href="#compte">Mon compte</a></p>');
+        return;
+      }
+    }
+    if (page === 'compte') showAccount();
+    else if (page === 'fiche') await publicDetail(role, id, query);
     else if (page === 'favoris') showFavorites();
     else if (page === 'deposer') {
       if (enrollment) await editDeposit(enrollment.role,enrollment.id);

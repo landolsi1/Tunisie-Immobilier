@@ -36,6 +36,8 @@ L’objet `search` contient `searches`, `withoutResults` et `withDetail`. Le par
 
 Le champ `webListingViews` compte les chargements réussis des fiches publiques sur le web pour la période choisie, toutes catégories confondues. Le client transmet un `webViewId` hexadécimal aléatoire de 32 caractères par ouverture. Un même identifiant est compté une seule fois. La mesure conserve seulement cet identifiant et son horodatage pendant la fenêtre de suivi de 30 jours. Les images, les fiches privées et les réponses 404 sont exclues.
 
+En mode comptes web de recette (`WEB_ACCOUNTS=1`), la session utilise un cookie `HttpOnly` de 8 heures. `GET /auth/session` renvoie le mode et le compte courant. `POST /auth/login` prend les champs `email` et `password`. `POST /auth/logout` révoque la session. Les modifications requièrent l’en-tête `Origin` configuré par `WEB_ORIGIN`. Les jetons de démonstration sont uniquement acceptés dans le mode de démonstration. Les adhésions professionnelles sont vérifiées à chaque demande, y compris pour les sessions déjà ouvertes.
+
 ## Représentations
 
 Fiche publique minimale après publication d’une annonce fictive.

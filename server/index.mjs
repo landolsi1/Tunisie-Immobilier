@@ -4,8 +4,16 @@ import { randomUUID } from 'node:crypto';
 import { readFile, realpath } from 'node:fs/promises';
 import { extname, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { createAccountStore, sessionCookie } from './accounts.mjs';
 
 const webRoot = resolve(fileURLToPath(new URL('../web/', import.meta.url)));
+const accountsMode = process.env.WEB_ACCOUNTS === '1';
+const smsSimulation = !accountsMode || process.env.SMS_SIMULATOR === '1';
+const webOrigin = accountsMode ? new URL(process.env.WEB_ORIGIN ?? 'http://127.0.0.1:3000') : null;
+if (webOrigin && webOrigin.protocol !== 'https:' &&
+  !(webOrigin.protocol === 'http:' && ['localhost','127.0.0.1','[::1]'].includes(webOrigin.hostname))) {
+  throw new Error('WEB_ORIGIN doit utiliser HTTPS hors de la boucle locale.');
+}
 const db = new DatabaseSync(process.env.DB_PATH ?? fileURLToPath(new URL('tunisie.sqlite', import.meta.url)));
 db.exec(`
   PRAGMA journal_mode = WAL;
@@ -30,6 +38,7 @@ db.exec(`
   CREATE TABLE IF NOT EXISTS metadata (key TEXT PRIMARY KEY);
   CREATE TABLE IF NOT EXISTS replays (account TEXT NOT NULL, key TEXT NOT NULL, fingerprint TEXT NOT NULL, result TEXT NOT NULL, PRIMARY KEY(account,key));
 `);
+const accounts = accountsMode ? createAccountStore(db) : null;
 const now = () => new Date().toISOString();
 const searchPlatforms = ['web','android','ios'];
 const categories = ['land','agricultural_land','guesthouse'];
@@ -77,7 +86,7 @@ transaction(() => {
   }
 });
 transaction(() => {
-  if (!db.prepare('INSERT OR IGNORE INTO metadata VALUES (?)').run('fixtures-v1').changes) return;
+  if (accountsMode || !db.prepare('INSERT OR IGNORE INTO metadata VALUES (?)').run('fixtures-v1').changes) return;
   const fixtures = [
     ['l_terrain','land','Terrain à Tunis','c_tunis',180000000,{ areaM2: 540, usage: 'Résidentiel', buildability: 'yes' }],
     ['l_agricole','agricultural_land','Oliveraie à Testour','c_testour',125000000,{ areaM2: 15000, farmingType: 'Oliveraie', irrigation: 'unknown' }],
@@ -337,6 +346,29 @@ function operation(req, url, body) {
   const path = url.pathname.slice(4).replace(/\/$/, '').split('/');
   if (path.some(segment => !segment)) fail(404,'NOT_FOUND');
   const query = url.searchParams;
+  if (accountsMode && !['GET','HEAD'].includes(method) && headers.origin !== webOrigin.origin) {
+    fail(403,'ORIGIN_NOT_ALLOWED');
+  }
+  if (path[0] === 'auth' && path.length === 2) {
+    if (method === 'GET' && path[1] === 'session') {
+      const current = accounts?.user(headers);
+      const account = current ? {email:current.email, admin:current.admin, organizationId:current.org} : null;
+      return result({mode:accountsMode ? 'accounts' : 'demo',account,smsSimulation});
+    }
+    if (accountsMode && method === 'POST' && path[1] === 'login') {
+      allowedFields(body,['email','password']);
+      const login = accounts.login(body.email,body.password);
+      if (login.limited) fail(429,'LOGIN_LIMIT','Trop de tentatives. Réessaie dans 15 minutes.',undefined,{'Retry-After':'900'},true);
+      if (login.invalid) fail(401,'INVALID_LOGIN','Identifiants incorrects.',undefined,undefined,true);
+      accounts.logout(headers);
+      return result({signedIn:true},200,{'Set-Cookie':sessionCookie(login.token,webOrigin.protocol === 'https:')});
+    }
+    if (accountsMode && method === 'POST' && path[1] === 'logout') {
+      accounts.logout(headers);
+      return result({signedIn:false},200,{'Set-Cookie':sessionCookie('',webOrigin.protocol === 'https:')});
+    }
+    fail(404,'NOT_FOUND');
+  }
   if (method === 'GET' && path[0] === 'communes' && path.length === 1) {
     const q = (query.get('q') ?? '').toLocaleLowerCase('fr');
     return result(page(communes.filter(c => c.name.toLocaleLowerCase('fr').includes(q)).map(({id,name,governorate}) => ({id,name,governorate})),query));
@@ -381,9 +413,10 @@ function operation(req, url, body) {
   const journalRoute = method === 'GET' && scope === 'admin' && collection === 'moderation-journal' && path.length === 2;
   if (!metricsRoute && !journalRoute && (!['admin','me'].includes(scope) || collection !== 'listings')) fail(404,'NOT_FOUND');
   const token = headers.authorization?.match(/^Bearer (.+)$/i)?.[1];
-  const user = token && Object.hasOwn(users,token) ? users[token] : null;
-  if (!user) fail(401,'UNAUTHENTICATED');
-  if (scope === 'admin' && !user.admin) fail(403,'FORBIDDEN');
+  const identity = accountsMode ? accounts.user(headers) : token && Object.hasOwn(users,token) ? users[token] : null;
+  if (!identity) fail(401,'UNAUTHENTICATED');
+  if (scope === 'admin' && !identity.admin) fail(403,'FORBIDDEN');
+  const user = scope === 'admin' ? identity : {...identity,admin:false};
   if (metricsRoute) return result(moderationMetrics(query));
   if (journalRoute) return result(moderationJournal(query));
   const l = id && load(id);
@@ -463,6 +496,7 @@ function operation(req, url, body) {
     }
     response = privateResult(l,user);
   } else if (l && scope === 'me' && action === 'sms-challenges' && method === 'POST') {
+    if (!smsSimulation) fail(503,'SMS_SERVICE_UNAVAILABLE');
     if (!l.phone) fail(409,'PHONE_VERIFICATION_REQUIRED');
     const time = Date.now();
     if (path.length === 4) {

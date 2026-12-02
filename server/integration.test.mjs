@@ -7,6 +7,7 @@ import { join } from 'node:path';
 import { once } from 'node:events';
 import { fileURLToPath } from 'node:url';
 import test from 'node:test';
+import { createAccountStore } from './accounts.mjs';
 
 test('publication modérée, droits, audit, retrait et stockage durable', async t => {
   const folder = await mkdtemp(join(tmpdir(), 'tunisie-integration-'));
@@ -311,4 +312,74 @@ test('publication modérée, droits, audit, retrait et stockage durable', async 
     [[proposal.data.id,'admin','Photo à corriger.']]);
 
 
+});
+
+test('sessions web, contrôle d’origine et révocation professionnelle', async t => {
+  const folder = await mkdtemp(join(tmpdir(),'tunisie-accounts-'));
+  const database = join(folder,'accounts.sqlite');
+  const db = new DatabaseSync(database);
+  const accounts = createAccountStore(db);
+  const password = 'Mot de passe fictif long';
+  accounts.create('auteur@example.test',password,false);
+  accounts.create('admin@example.test',password,true);
+  accounts.setOrganization('auteur@example.test','org_test');
+  const origin = 'http://127.0.0.1:3000';
+  const child = spawn(process.execPath,[fileURLToPath(new URL('./index.mjs',import.meta.url))],{
+    env:{...process.env, WEB_ACCOUNTS:'1', WEB_ORIGIN:origin, SMS_SIMULATOR:'0', DB_PATH:database, HOST:'127.0.0.1', PORT:'0'},
+    stdio:['ignore','pipe','inherit'],
+  });
+  t.after(async () => {
+    if (child.exitCode === null && child.signalCode === null) {
+      const exited = once(child,'exit');
+      child.kill();
+      await exited;
+    }
+    db.close();
+    await rm(folder,{recursive:true,force:true});
+  });
+  const base = await new Promise((resolve,reject) => {
+    child.stdout.once('data',data => {
+      const port = String(data).match(/Listening on (\d+)/)?.[1];
+      if (port) resolve('http://127.0.0.1:' + port + '/v1');
+      else reject(new Error('Port du serveur introuvable.'));
+    });
+    child.once('error',reject);
+    child.once('exit',code => reject(new Error('Serveur arrêté : ' + code)));
+  });
+  async function web(path, expected, {cookie, body, origin:source = origin, token, etag, method = body === undefined ? 'GET' : 'POST'} = {}) {
+    const headers = {Origin:source};
+    if (cookie) headers.Cookie = cookie;
+    if (token) headers.Authorization = 'Bearer ' + token;
+    if (etag) headers['If-Match'] = etag;
+    if (body !== undefined) headers['Content-Type'] = 'application/json';
+    const response = await fetch(base + path,{method,headers,body:body === undefined ? undefined : JSON.stringify(body)});
+    const data = await response.json();
+    assert.equal(response.status,expected,method + ' ' + path + ' · ' + JSON.stringify(data));
+    return {data, cookie:response.headers.get('set-cookie'), etag:response.headers.get('etag')};
+  }
+  assert.deepEqual((await web('/auth/session',200)).data,{mode:'accounts',account:null,smsSimulation:false});
+  assert.deepEqual((await web('/listings',200)).data.items,[]);
+  await web('/admin/listings',401,{token:'dev-admin'});
+  const credentials = {email:'auteur@example.test',password};
+  await web('/auth/login',403,{origin:'https://other.example.test',body:credentials});
+  await web('/auth/login',401,{body:{...credentials,password:'Incorrect password long'}});
+  const signedIn = await web('/auth/login',200,{body:credentials});
+  assert.match(signedIn.cookie,/HttpOnly; SameSite=Strict/);
+  const cookie = signedIn.cookie.split(';')[0];
+  const sessionResult = await web('/auth/session',200,{cookie});
+  assert.equal(sessionResult.data.account.organizationId,'org_test');
+  await web('/admin/listings',403,{cookie});
+  await web('/me/listings',403,{cookie,origin:'https://other.example.test',body:{category:'land'}});
+  const draft = await web('/me/listings',201,{cookie,body:{category:'land',organizationId:'org_test'}});
+  const draftPath = '/me/listings/' + draft.data.id;
+  const phone = await web(draftPath + '/phone',200,{cookie,etag:draft.etag,method:'PUT',body:{phone:'+21600000021'}});
+  await web(draftPath + '/sms-challenges',503,{cookie,etag:phone.etag,body:{}});
+  accounts.setOrganization('auteur@example.test',null);
+  await web(draftPath,404,{cookie});
+  await web('/me/listings?organizationId=org_test',403,{cookie});
+  const adminSession = await web('/auth/login',200,{body:{email:'admin@example.test',password}});
+  const adminCookie = adminSession.cookie.split(';')[0];
+  await web('/admin/listings/' + draft.data.id,200,{cookie:adminCookie});
+  await web('/auth/logout',200,{cookie,method:'POST'});
+  await web('/me/listings',401,{cookie});
 });
