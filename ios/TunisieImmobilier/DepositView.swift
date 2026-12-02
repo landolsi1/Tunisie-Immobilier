@@ -49,6 +49,7 @@ struct DepositView: View {
                     TextField("Code à six chiffres", text: $code)
                         .keyboardType(.numberPad)
                         .textContentType(.oneTimeCode)
+                        .accessibilityIdentifier("deposit-code")
                     Button("Vérifier") { perform(verify) }
                     TimelineView(.periodic(from: .now, by: 1)) { context in
                         Button("Renvoyer le code") { perform(sendCode) }
@@ -87,6 +88,7 @@ struct DepositView: View {
             if busy { ProgressView() }
             if let error { Text(error).foregroundStyle(.red) }
         }
+        .scrollDismissesKeyboard(.interactively)
         .disabled(busy)
         .navigationTitle("Déposer une annonce")
         .fileImporter(isPresented: $showingPhotoPicker, allowedContentTypes: [.jpeg, .png]) { result in
@@ -108,9 +110,11 @@ struct DepositView: View {
                 ForEach(Category.allCases) { item in Text(item.name).tag(item) }
             }
             TextField("Titre", text: $title)
+                .accessibilityIdentifier("deposit-title")
             TextField("Description", text: $description, axis: .vertical)
                 .accessibilityIdentifier("deposit-description")
             TextField("Prix en dinars", text: $price).keyboardType(.decimalPad)
+                .accessibilityIdentifier("deposit-price")
             Picker("Commune", selection: $commune) {
                 Text("Sélectionner").tag("")
                 ForEach(communes) { item in Text(item.name).tag(item.id) }
@@ -125,7 +129,9 @@ struct DepositView: View {
             switch category {
             case .land:
                 TextField("Surface en m²", text: $area).keyboardType(.decimalPad)
+                .accessibilityIdentifier("deposit-area")
                 TextField("Usage", text: $usage)
+                .accessibilityIdentifier("deposit-usage")
                 valuePicker("Constructible", value: $buildability)
             case .agriculturalLand:
                 Toggle("Saisir en hectares", isOn: $useHectares)
@@ -159,6 +165,7 @@ struct DepositView: View {
                 TextField("8 chiffres", text: $phone)
                     .keyboardType(.phonePad)
                     .textContentType(.telephoneNumber)
+                .accessibilityIdentifier("deposit-phone")
             }
             Button("Recevoir le code") { perform(prepare) }
         }

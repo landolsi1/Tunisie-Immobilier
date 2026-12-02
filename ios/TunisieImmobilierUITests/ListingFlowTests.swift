@@ -11,30 +11,30 @@ final class ListingFlowTests: XCTestCase {
         XCTAssertTrue(app.staticTexts["Terrain à Tunis"].waitForExistence(timeout: 20))
         app.tabBars.buttons["Déposer"].tap()
 
-        enter("Titre", title, in: app)
-        enter("deposit-description", "Dossier fictif iOS", in: app)
-        enter("Prix en dinars", "40000", in: app)
-        reveal(app.buttons["deposit-commune"], in: app).tap()
-        let tunis = app.buttons["Tunis"]
+        try enter("deposit-title", title, in: app)
+        try enter("deposit-description", "Dossier fictif iOS", in: app)
+        try enter("deposit-price", "40000", in: app)
+        try reveal(app.descendants(matching: .any)["deposit-commune"].firstMatch, in: app).tap()
+        let tunis = app.staticTexts["Tunis"].firstMatch
         XCTAssertTrue(tunis.waitForExistence(timeout: 10))
         tunis.tap()
-        enter("Surface en m²", "250", in: app)
-        enter("Usage", "Habitation", in: app)
-        enter("8 chiffres", "00000042", in: app)
-        reveal(app.buttons["Recevoir le code"], in: app).tap()
+        try enter("deposit-area", "250", in: app)
+        try enter("deposit-usage", "Habitation", in: app)
+        try enter("deposit-phone", "00000042", in: app)
+        try reveal(app.buttons["Recevoir le code"], in: app).tap()
 
-        let code = app.textFields["Code à six chiffres"]
+        let code = app.textFields["deposit-code"]
         XCTAssertTrue(code.waitForExistence(timeout: 15))
         code.tap()
         code.typeText("000000")
-        reveal(app.buttons["Vérifier"], in: app).tap()
+        try reveal(app.buttons["Vérifier"], in: app).tap()
         XCTAssertTrue(app.staticTexts["SMS_CODE_INVALID"].waitForExistence(timeout: 10))
         code.tap()
         code.typeText(String(repeating: XCUIKeyboardKey.delete.rawValue, count: 6) + "123456")
-        reveal(app.buttons["Vérifier"], in: app).tap()
+        try reveal(app.buttons["Vérifier"], in: app).tap()
         let submit = app.buttons["Soumettre à la modération"]
         XCTAssertTrue(submit.waitForExistence(timeout: 15))
-        reveal(submit, in: app).tap()
+        try reveal(submit, in: app).tap()
         XCTAssertTrue(app.staticTexts["Annonce en modération"].waitForExistence(timeout: 15))
 
         let (payload, pendingResponse) = try await request("/me/listings?status=pending", token: "dev-particulier")
@@ -52,27 +52,37 @@ final class ListingFlowTests: XCTestCase {
         XCTAssertEqual(approved.statusCode, 200)
 
         app.tabBars.buttons["Recherche"].tap()
-        reveal(app.buttons["Rechercher"], in: app).tap()
+        try reveal(app.buttons["Rechercher"], in: app).tap()
         let result = app.staticTexts[title]
         XCTAssertTrue(result.waitForExistence(timeout: 15))
-        reveal(result, in: app).tap()
+        try reveal(result, in: app).tap()
         XCTAssertTrue(app.staticTexts["Dossier fictif iOS"].waitForExistence(timeout: 15))
         XCTAssertTrue(app.staticTexts["Localisation approximative"].exists)
     }
 
-    private func reveal(_ element: XCUIElement, in app: XCUIApplication) -> XCUIElement {
-        for _ in 0..<7 where !element.isHittable { app.swipeUp() }
-        XCTAssertTrue(element.isHittable, "Élément inaccessible : \(element)")
+    @MainActor
+    private func reveal(_ element: XCUIElement, in app: XCUIApplication) throws -> XCUIElement {
+        for _ in 0..<4 {
+            if element.exists && element.isHittable { return element }
+            let start = app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.65))
+            let end = app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.35))
+            start.press(forDuration: 0.05, thenDragTo: end)
+        }
+        guard element.exists && element.isHittable else {
+            throw InteractionError.elementUnavailable(element.debugDescription)
+        }
         return element
     }
 
-    private func enter(_ label: String, _ value: String, in app: XCUIApplication) {
-        let field = app.descendants(matching: .any).matching(NSPredicate(
-            format: "(elementType == %d OR elementType == %d) AND (label == %@ OR identifier == %@)",
-            XCUIElement.ElementType.textField.rawValue, XCUIElement.ElementType.textView.rawValue, label, label
-        )).firstMatch
-        reveal(field, in: app).tap()
+    @MainActor
+    private func enter(_ identifier: String, _ value: String, in app: XCUIApplication) throws {
+        let field = app.descendants(matching: .any)[identifier].firstMatch
+        try reveal(field, in: app).tap()
         field.typeText(value)
+    }
+
+    private enum InteractionError: Error {
+        case elementUnavailable(String)
     }
 
     private struct PendingPage: Decodable {
