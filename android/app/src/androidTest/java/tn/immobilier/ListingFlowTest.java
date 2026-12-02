@@ -86,8 +86,24 @@ public class ListingFlowTest {
         waitFor(withText(title + "\nEn modération"));
         press(title + "\nEn modération");
         waitFor(withText("Historique"));
-        decide(pending.getString("id"), new JSONObject().put("decision", "approve"));
+        String listingId = pending.getString("id");
+        decide(listingId, new JSONObject().put("decision", "refuse").put("reason", "Description à préciser."));
         press("Retour à mes annonces");
+        waitFor(withText(title + "\nRefusée"));
+        press(title + "\nRefusée");
+        waitFor(withText("Motif : Description à préciser."));
+        press("Corriger cette annonce");
+        waitFor(withText("Motif du refus : Description à préciser."));
+        fill("Description", "Description corrigée pour la recette");
+        press("Enregistrer et continuer");
+        waitFor(withText("Aperçu de l’annonce"));
+        press("Soumettre à la modération");
+        waitFor(withText("Annonce en modération"));
+        JSONObject corrected = api.call("GET", "/me/listings/" + listingId, null, null).body;
+        assertEquals("pending", corrected.getString("status"));
+        assertEquals("Description corrigée pour la recette", corrected.getString("description"));
+        decide(listingId, new JSONObject().put("decision", "approve"));
+        press("Mes annonces");
         waitFor(withText(title + "\nPubliée"));
 
         press("Retour à la recherche");
@@ -95,7 +111,7 @@ public class ListingFlowTest {
         Matcher<View> result = withText(startsWith("Terrain recette Android"));
         waitFor(result);
         onView(result).perform(click());
-        waitFor(withText("Dossier fictif de recette"));
+        waitFor(withText("Description corrigée pour la recette"));
         onView(withText("Terrain recette Android")).check(matches(isDisplayed()));
         decide(pending.getString("id"), new JSONObject().put("decision", "withdraw").put("reason", "Dossier en double."));
         androidx.test.espresso.Espresso.pressBack();

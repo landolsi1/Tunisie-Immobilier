@@ -15,6 +15,6 @@ Client Android natif du MVP. Il utilise l’API de démonstration disponible sur
 - Vérifiez que l’annonce et sa photo publique apparaissent seulement après l’approbation par un administrateur.
 - Après **Enregistrer et continuer**, fermez et relancez l’application avant la soumission. **Reprendre le dépôt** recharge les détails enregistrés depuis l’API.
 
-Dans **Mes annonces**, ouvre une annonce pour consulter son historique et les motifs de modération.
+Dans **Mes annonces**, ouvre une annonce pour consulter son historique et les motifs de modération. Après un refus, **Corriger cette annonce** rouvre le formulaire et permet de soumettre à nouveau la même annonce.
 
 Le jeton de démonstration, l’adresse HTTP et le code SMS sont destinés à ce parcours local.

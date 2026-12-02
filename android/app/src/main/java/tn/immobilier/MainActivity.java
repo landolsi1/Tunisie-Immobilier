@@ -151,7 +151,12 @@ public final class MainActivity extends Activity {
         screen(listingTitle(listing));
         backAction = this::showOwnerListings;
         button("Retour à mes annonces", backAction);
-        text(content, listingStatus(listing.optString("status")), 18);
+        String state = listing.optString("status");
+        text(content, listingStatus(state), 18);
+        if (editableListing(state)) {
+            String label = "refused".equals(state) ? "Corriger cette annonce" : "Reprendre cette annonce";
+            button(label, () -> openExistingDraft(listing.optString("id"), false));
+        }
         text(content, "Historique", 20).setAccessibilityHeading(true);
         addStatus();
         String path = "/me/listings/" + Uri.encode(listing.optString("id")) + "/transitions";
@@ -325,24 +330,7 @@ public final class MainActivity extends Activity {
             return;
         }
         if (draftId != null) {
-            run(() -> {
-                try {
-                    return api.call("GET", draftPath(), null, null);
-                } catch (Api.HttpError error) {
-                    if (error.status == 404) return null;
-                    throw error;
-                }
-            }, result -> {
-                String state = result == null ? "" : result.body.optString("status");
-                if (!"draft".equals(state) && !"refused".equals(state) && !"withdrawn".equals(state)) {
-                    rememberDraft(null);
-                    openDeposit();
-                    return;
-                }
-                etag = result.etag;
-                draftCategory = result.body.optString("category", draftCategory);
-                showDetailsForm(result.body);
-            });
+            openExistingDraft(draftId, true);
             return;
         }
         screen("Nouvelle annonce");
@@ -360,9 +348,52 @@ public final class MainActivity extends Activity {
         });
     }
 
+    private static boolean editableListing(String state) {
+        return "draft".equals(state) || "refused".equals(state) || "withdrawn".equals(state);
+    }
+
+    private void openExistingDraft(String id, boolean resumeFromSearch) {
+        if (communes.isEmpty()) {
+            status.setText("Charge les communes avant de reprendre cette annonce.");
+            return;
+        }
+        run(() -> {
+            try {
+                return api.call("GET", "/me/listings/" + Uri.encode(id), null, null);
+            } catch (Api.HttpError error) {
+                if (error.status == 404) return null;
+                throw error;
+            }
+        }, result -> {
+            String state = result == null ? "" : result.body.optString("status");
+            if (!editableListing(state)) {
+                if (resumeFromSearch) {
+                    rememberDraft(null);
+                    draftPhone = null;
+                    challengeId = null;
+                    openDeposit();
+                } else {
+                    status.setText("Cette annonce a changé d’état. Retourne à tes annonces pour l’actualiser.");
+                }
+                return;
+            }
+            if (!id.equals(draftId)) {
+                draftPhone = null;
+                challengeId = null;
+                rememberDraft(id);
+            }
+            etag = result.etag;
+            draftCategory = result.body.optString("category");
+            showDetailsForm(result.body);
+        });
+    }
+
     private void showDetailsForm(JSONObject existing) {
         screen("Détails · " + categoryLabel(draftCategory));
         button("Retour à la recherche", this::showSearch);
+        if ("refused".equals(existing.optString("status")) && !existing.isNull("lastRefusalReason")) {
+            text(content, "Motif du refus : " + existing.optString("lastRefusalReason"), 16);
+        }
         EditText title = field("Titre", InputType.TYPE_CLASS_TEXT, existing.optString("title", ""));
         EditText description = field("Description", InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_MULTI_LINE,
             existing.optString("description", ""));
