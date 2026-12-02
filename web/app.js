@@ -2,6 +2,7 @@ const main = document.querySelector('#content');
 const categoryLabels = {land: 'Terrain', agricultural_land: 'Terrain agricole', guesthouse: 'Maison d’hôtes'};
 const statusLabels = {draft:'Brouillon', pending:'En modération', published:'Publiée', refused:'Refusée', withdrawn:'Retirée'};
 const choices = {unknown:'Inconnue', yes:'Oui', no:'Non'};
+const searchSortLabels = {default:'Plus récentes',price_asc:'Prix croissant',price_desc:'Prix décroissant'};
 const tokens = {person:'dev-particulier', pro:'dev-pro', admin:'dev-admin'};
 const proOrganization = 'org_demo';
 const prices = new Intl.NumberFormat('fr-TN', {style:'currency', currency:'TND', maximumFractionDigits:3});
@@ -173,6 +174,73 @@ function searchFilters(query, labels) {
   }
   return values;
 }
+function bindSavedSearches(labels, appliedFilters) {
+  const panel = main.querySelector('#saved-searches');
+  const list = panel.querySelector('ul');
+  const empty = panel.querySelector('[data-empty]');
+  const status = main.querySelector('#saved-search-status');
+  const key = 'tunisie-immobilier.saved-searches';
+
+  function read() {
+    try {
+      const entries = JSON.parse(localStorage.getItem(key) ?? '[]');
+      if (!Array.isArray(entries)) return [];
+      return [...new Set(entries.filter(entry => typeof entry === 'string').map(entry =>
+        searchFilters(new URLSearchParams(entry),labels).toString()))];
+    } catch { return []; }
+  }
+
+  function render(entries) {
+    empty.hidden = entries.length > 0;
+    list.innerHTML = entries.map((entry,index) => {
+      const filters = new URLSearchParams(entry);
+      const maximum = filters.get('max');
+      const surface = filters.get('minAreaM2');
+      const capacity = filters.get('minGuestCapacity');
+      const irrigation = choices[filters.get('irrigation')];
+      const summary = [
+        categoryLabels[filters.get('category')],
+        labels[filters.get('communeId')],
+        maximum !== null && `Jusqu’à ${price({priceMillimes:Number(maximum)*1000})}`,
+        surface !== null && `${surface} m² minimum`,
+        capacity !== null && `${capacity} personnes minimum`,
+        irrigation && `Irrigation ${irrigation.toLowerCase()}`,
+        searchSortLabels[filters.get('sort')],
+      ].filter(Boolean).join(' · ') || 'Toutes les annonces';
+      const href = entry ? '#recherche?' + entry : '#recherche';
+      return `<li><div class="row"><a href="${escape(href)}">${escape(summary)}</a>
+        <button type="button" class="secondary" data-remove="${index}" aria-label="Supprimer la recherche ${escape(summary)}">Supprimer</button></div></li>`;
+    }).join('');
+    list.querySelectorAll('[data-remove]').forEach((button,index) => {
+      button.onclick = () => {
+        if (write(read().filter(entry => entry !== entries[index]),'Recherche supprimée.')) {
+          (list.querySelectorAll('button')[index] ?? panel.querySelector('summary')).focus();
+        }
+      };
+    });
+  }
+
+  function write(entries, message) {
+    try {
+      localStorage.setItem(key,JSON.stringify(entries));
+      render(entries);
+      status.textContent = message;
+      return true;
+    } catch {
+      status.textContent = 'Ce navigateur ne permet pas de modifier les recherches enregistrées.';
+      return false;
+    }
+  }
+
+  main.querySelector('#save-search').onclick = () => {
+    const entry = appliedFilters().toString();
+    const entries = read();
+    panel.open = true;
+    if (entries.includes(entry)) status.textContent = 'Cette recherche est déjà enregistrée.';
+    else write([entry,...entries],'Recherche enregistrée.');
+  };
+  render(read());
+}
 function listingCard(item, searchId, filters) {
   const path = `#fiche/${encodeURIComponent(item.id)}${searchId ? "/" + searchId : ""}`;
   const href = route(path,Object.fromEntries(filters));
@@ -191,13 +259,19 @@ async function search(query) {
       <label>Surface minimale en m²<input name="minAreaM2" type="number" min="0" step="any" value="${escape(searchState.get('minAreaM2'))}"></label>
       <label data-filter="agricultural_land">Irrigation<select name="irrigation">${options(choices, searchState.get('irrigation'), 'Indifférente')}</select></label>
       <label data-filter="guesthouse">Capacité minimale<input name="minGuestCapacity" type="number" min="1" value="${escape(searchState.get('minGuestCapacity'))}"></label>
-      <label>Tri<select name="sort">${options({default:'Plus récentes',price_asc:'Prix croissant',price_desc:'Prix décroissant'}, searchState.get('sort'))}</select></label>
+      <label>Tri<select name="sort">${options(searchSortLabels, searchState.get('sort'))}</select></label>
     </div>${notice()}<div class="row"><button>Rechercher</button><button type="button" class="secondary" id="reset">Effacer les filtres</button></div></form>
-    <h2 id="search-results-title" tabindex="-1">Résultats de recherche</h2>
+    <details class="panel" id="saved-searches"><summary>Recherches enregistrées</summary>
+      <p data-empty>Aucune recherche enregistrée dans ce navigateur.</p><ul></ul>
+    </details>
+    <div class="row"><h2 id="search-results-title" tabindex="-1">Résultats de recherche</h2>
+      <button type="button" class="secondary" id="save-search">Enregistrer cette recherche</button></div>
+    <p id="saved-search-status" role="status"></p>
     <p id="result-count" role="status"></p><div id="results" class="grid"></div>
     <p id="search-error" class="error" role="alert"></p>
     <p><button class="secondary" id="retry-search" hidden>Réessayer la recherche</button>
     <button class="secondary" id="more" hidden>Charger les suivantes</button></p>`);
+  bindSavedSearches(labels, () => searchState);
   const form = main.querySelector('#search');
   const more = main.querySelector('#more');
   const results = main.querySelector('#results');
