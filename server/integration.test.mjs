@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { DatabaseSync } from 'node:sqlite';
 import { spawn } from 'node:child_process';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -110,6 +111,23 @@ test('publication modérée, droits, audit, retrait et stockage durable', async 
   assert.equal(metrics.pending,0);
   assert.equal(metrics.approved,1);
   assert.equal(metrics.refused,0);
+  assert.deepEqual(metrics.deposit,{ drafts:{ eligible:0, completed:0 }, sms:{ eligible:0, completed:0 } });
+  // Move the real events past their observation windows without changing the audit history.
+  const analyticsDb = new DatabaseSync(join(folder,'test.sqlite'));
+  const day = 86400000;
+  try {
+    analyticsDb.prepare('UPDATE deposit_events SET occurred_at=occurred_at-?').run(8*day);
+    const insert = analyticsDb.prepare('INSERT INTO deposit_events VALUES (?,?,?)');
+    const abandoned = Date.now() - 9*day;
+    insert.run('abandoned','draft',abandoned);
+    insert.run('abandoned','sms_requested',abandoned);
+    insert.run('abandoned','sms_verified',abandoned + 2*day);
+  } finally {
+    analyticsDb.close();
+  }
+  const mature = (await call(metricsPath + '?days=30',200,admin)).data.deposit;
+  assert.deepEqual(mature,{ drafts:{ eligible:2, completed:1 }, sms:{ eligible:2, completed:1 } });
+
   assert.equal(metrics.delaySamples,1);
   assert.ok(metrics.medianMs >= 0);
   assert.equal(metrics.p90Ms,metrics.medianMs);

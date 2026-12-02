@@ -15,6 +15,11 @@ db.exec(`
   CREATE INDEX IF NOT EXISTS challenge_lookup ON challenges (listing_id, created);
   CREATE TABLE IF NOT EXISTS transitions (listing_id TEXT NOT NULL, data TEXT NOT NULL);
   CREATE TABLE IF NOT EXISTS listing_photos (listing_id TEXT PRIMARY KEY, mime TEXT NOT NULL, bytes BLOB NOT NULL);
+  CREATE TABLE IF NOT EXISTS deposit_events (
+    listing_id TEXT NOT NULL, kind TEXT NOT NULL, occurred_at INTEGER NOT NULL,
+    PRIMARY KEY (listing_id, kind)
+  );
+  CREATE INDEX IF NOT EXISTS deposit_event_cohort ON deposit_events (kind, occurred_at);
   CREATE TABLE IF NOT EXISTS metadata (key TEXT PRIMARY KEY);
   CREATE TABLE IF NOT EXISTS replays (account TEXT NOT NULL, key TEXT NOT NULL, fingerprint TEXT NOT NULL, result TEXT NOT NULL, PRIMARY KEY(account,key));
 `);
@@ -220,6 +225,25 @@ function expirePending() {
     touch(l);
   }
 }
+function recordDepositEvent(id, kind, time = Date.now()) {
+  db.prepare('INSERT OR IGNORE INTO deposit_events VALUES (?,?,?)').run(id,kind,time);
+}
+function depositMetrics(start, end) {
+  function cohort(initial, completion, window) {
+    return db.prepare(`
+      SELECT COUNT(*) AS eligible,
+        COUNT(CASE WHEN done.occurred_at BETWEEN started.occurred_at AND started.occurred_at + ? THEN 1 END) AS completed
+      FROM deposit_events started
+      LEFT JOIN deposit_events done ON done.listing_id = started.listing_id AND done.kind = ?
+      WHERE started.kind = ? AND started.occurred_at > ? AND started.occurred_at <= ?
+    `).get(window,completion,initial,start-window,end-window);
+  }
+  const day = 86400000;
+  return {
+    drafts: cohort('draft','submitted',7*day),
+    sms: cohort('sms_requested','sms_verified',day),
+  };
+}
 function moderationMetrics(query) {
   const days = Number(query.get('days') ?? 7);
   if (![7,30].includes(days)) validate('days','INVALID_PERIOD');
@@ -248,6 +272,7 @@ function moderationMetrics(query) {
     days, from: new Date(start).toISOString(), asOf: new Date(end).toISOString(),
     pending: all().filter(listing => listing.status === 'pending').length,
     approved, refused, delaySamples: delays.length,
+    deposit: depositMetrics(start,end),
     medianMs: delays.length ? (delays[middle] + delays[Math.floor((delays.length - 1) / 2)]) / 2 : null,
     p90Ms: delays.length ? delays[Math.ceil(delays.length * 0.9) - 1] : null,
   };
@@ -314,6 +339,7 @@ function operation(req, url, body) {
     if (body.organizationId != null && body.organizationId !== user.org) fail(403,'FORBIDDEN');
     const created = emptyListing(randomUUID(), user.id, body.organizationId ?? null, body.category);
     save(created);
+    recordDepositEvent(created.id,'draft');
     response = privateResult(created,user,201,{ Location: '/v1/me/listings/' + created.id });
   } else if (l && scope === 'me' && !action && method === 'PATCH') {
     if (!['draft','refused','withdrawn'].includes(l.status)) fail(409,'INVALID_TRANSITION');
@@ -348,6 +374,7 @@ function operation(req, url, body) {
       const challenge = randomUUID();
       db.prepare("UPDATE challenges SET closed='superseded' WHERE listing_id=? AND closed IS NULL").run(l.id);
       db.prepare('INSERT INTO challenges (id,listing_id,account,phone,version,created) VALUES (?,?,?,?,?,?)').run(challenge,l.id,user.id,l.phone,l.phoneVersion,time);
+      recordDepositEvent(l.id,'sms_requested',time);
       response = result({ challengeId: challenge, expiresAt: new Date(time+300000).toISOString(), resendAt: new Date(time+60000).toISOString(), maskedPhone: detail(l,user).phone.masked },202,{ ETag: etag(l) });
     } else if (path.length === 6 && suffix === 'verify') {
       allowedFields(body,['code']);
@@ -363,6 +390,7 @@ function operation(req, url, body) {
       }
       db.prepare("UPDATE challenges SET closed='used' WHERE id=?").run(challengeId);
       l.proofs[user.id] = time;
+      recordDepositEvent(l.id,'sms_verified',time);
       touch(l);
       response = privateResult(l,user);
     } else fail(404,'NOT_FOUND');
@@ -374,6 +402,7 @@ function operation(req, url, body) {
     attributes(l.category,l.attributes,true);
     l.submittedProof = { account: user.id, version: l.phoneVersion, verifiedAt: l.proofs[user.id] };
     transition(l,'pending',user.id);
+    recordDepositEvent(l.id,'submitted');
     touch(l);
     response = privateResult(l,user);
   } else if (l && scope === 'me' && action === 'withdraw' && path.length === 4 && method === 'POST') {

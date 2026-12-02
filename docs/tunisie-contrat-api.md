@@ -28,6 +28,8 @@ Les routes privées utilisent une session authentifiée ou un jeton Bearer. Le s
 
 Le suivi de la modération renvoie `days`, `from`, `asOf`, le stock actuel `pending`, les nombres de décisions `approved` et `refused`, et les délais `medianMs`, `p90Ms` et `delaySamples`. Chaque délai part de la soumission du cycle courant et se termine à l’approbation ou au refus. Le retrait et l’expiration ne comptent pas comme décisions. Les délais valent `null` en l’absence de décisions chronométrables. Le taux d’approbation se calcule en divisant les approbations par le total des approbations et des refus.
 
+L’objet `deposit` contient deux couples `eligible` et `completed`. Pour `drafts`, le point de départ est la création du brouillon et le délai est de 7 jours jusqu’à la première soumission. Pour `sms`, le point de départ est la première demande et le délai est de 24 h jusqu’à la première vérification. La période choisie sélectionne les points de départ pendant les 7 ou 30 jours précédant la fin du délai d’observation. Les dépôts trop récents sont exclus du dénominateur. Un dépôt est compté une seule fois par indicateur, même après un renvoi, un changement de téléphone ou une nouvelle soumission. Le suivi commence à l’installation de cette version.
+
 ## Représentations
 
 Fiche publique minimale après publication d’une annonce fictive.

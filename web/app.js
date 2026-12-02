@@ -421,7 +421,16 @@ async function moderation() {
         ['Délai médian', moderationDuration(data.medianMs)],
         ['90 % traitées en', moderationDuration(data.p90Ms)],
       ];
-      metrics.innerHTML = `<dl class="grid">${figures.map(([label, value]) => `<div><dt>${label}</dt><dd>${escape(value)}</dd></div>`).join('')}</dl><p class="muted">${data.delaySamples} décision(s) avec délai mesurable.</p>`;
+      function conversion({completed, eligible}) {
+        if (!eligible) return '—';
+        return `${completed} / ${eligible} (${Math.round(completed * 100 / eligible)} %)`;
+      }
+      metrics.innerHTML = `<dl class="grid">${figures.map(([label, value]) => `<div><dt>${label}</dt><dd>${escape(value)}</dd></div>`).join('')}</dl><p class="muted">${data.delaySamples} décision(s) avec délai mesurable.</p>
+        <h3>Dépôt et SMS</h3>
+        <dl class="grid">
+          <div><dt>Brouillons soumis sous 7 jours</dt><dd>${escape(conversion(data.deposit.drafts))}</dd></div>
+          <div><dt>Dépôts vérifiés sous 24 h</dt><dd>${escape(conversion(data.deposit.sms))}</dd></div>
+        </dl><p class="muted">Les taux incluent les dépôts qui ont atteint leur délai d’observation.</p>`;
     } catch (error) {
       if (scope === screen && latest === metricsRequest) metrics.textContent = feedback(error);
     }
