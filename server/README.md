@@ -23,3 +23,15 @@ Ouvre `http://127.0.0.1:3000`. L’espace professionnel est accessible aux compt
 `WEB_ORIGIN` désigne l’origine du navigateur autorisée à écrire sur l’API. Sa valeur par défaut est `http://127.0.0.1:3000`. Pour une autre adresse ou un autre port local, indique l’origine exacte. Hors de la boucle locale, l’origine doit utiliser HTTPS et les cookies portent l’attribut `Secure`.
 
 Le mode comptes est prévu pour la recette. Le simulateur SMS est désactivé par défaut dans ce mode. Pour tester localement le dépôt avec le code fictif, démarre le serveur avec `WEB_ACCOUNTS=1 SMS_SIMULATOR=1`. La vérification d’adresse courriel et la récupération de compte restent à intégrer avant une ouverture au public.
+
+## Sauvegarde et restauration de la recette SQLite
+
+La commande crée une copie cohérente, y compris si le serveur est actif. Elle vérifie l’intégrité de la copie et exige un nouveau chemin, dans un répertoire existant sur un système de fichiers qui prend en charge les liens physiques.
+
+```sh
+node server/backup-db.mjs chemin/vers/tunisie.sqlite sauvegardes/tunisie.sqlite
+node server/backup-db.mjs sauvegardes/tunisie.sqlite restauration/tunisie.sqlite
+DB_PATH=restauration/tunisie.sqlite node server/index.mjs
+```
+
+Démarre la copie restaurée avec les mêmes paramètres de mode que la source. Les sauvegardes contiennent les annonces, les photos et les données de compte éventuelles. Conserve-les dans un emplacement privé.
