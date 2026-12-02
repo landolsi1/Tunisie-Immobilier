@@ -384,7 +384,14 @@ function operation(req, url, body) {
     }
     if (path.length === 3) return privateResult(l,user);
     if (action === 'photo' && path.length === 4) return getPhoto(l.id);
-    if (scope === 'admin' && action === 'transitions' && path.length === 4) return result(page(db.prepare('SELECT data FROM transitions WHERE listing_id=? ORDER BY rowid DESC').all(id).map(row => JSON.parse(row.data)),query));
+    if (action === 'transitions' && path.length === 4) {
+      const rows = db.prepare('SELECT data FROM transitions WHERE listing_id=? ORDER BY rowid DESC').all(id);
+      const history = page(rows,query);
+      return result({...history, items:history.items.map(row => {
+        const { actorId, ...entry } = JSON.parse(row.data);
+        return scope === 'admin' ? {...entry, actorId} : entry;
+      })});
+    }
     fail(404,'NOT_FOUND');
   }
   const key = method === 'POST' && headers['idempotency-key'];

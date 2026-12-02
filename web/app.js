@@ -389,7 +389,7 @@ async function ownerList(role) {
       const active = ['pending','published'].includes(item.status);
       const id = encodeURIComponent(item.id);
       return `<article class="panel"><p class="pill">${escape(statusLabels[item.status])}</p><h2>${escape(item.title || 'Annonce sans titre')}</h2>${item.status === 'refused' && item.lastRefusalReason ? `<p>Motif du refus : ${escape(item.lastRefusalReason)}</p>` : ''}${item.returnReason ? `<p>${escape(Object.hasOwn(returnReasons,item.returnReason) ? returnReasons[item.returnReason] : item.returnReason)}</p>` : ''}
-        <div class="row">${writable ? `<a class="button" href="#modifier/${role}/${id}">${item.status === 'refused' ? 'Corriger cette annonce' : 'Reprendre le dépôt'}</a>` : ''}
+        <div class="row"><a class="button secondary" href="#historique/${role}/${id}">Voir l’historique</a>${writable ? `<a class="button" href="#modifier/${role}/${id}">${item.status === 'refused' ? 'Corriger cette annonce' : 'Reprendre le dépôt'}</a>` : ''}
         ${active ? `<a class="button secondary" href="#telephone/${role}/${id}">Modifier le téléphone</a><form data-withdraw="${id}">${notice()}<button class="secondary">Retirer</button></form>` : ''}</div></article>`;
     }).join('');
     const results = main.querySelector('#owners');
@@ -574,25 +574,14 @@ async function moderation() {
 }
 
 function moderationHistory(items) {
-  return items.map(entry => `<li><time datetime="${escape(entry.occurredAt)}">${escape(submissionDate.format(new Date(entry.occurredAt)))}</time> · ${escape(entry.actorId)} · ${escape(statusLabels[entry.oldStatus])} → ${escape(statusLabels[entry.newStatus])}${entry.reason ? ` · ${escape(Object.hasOwn(returnReasons,entry.reason) ? returnReasons[entry.reason] : entry.reason)}` : ''}</li>`).join('');
+  return items.map(entry => `<li><time datetime="${escape(entry.occurredAt)}">${escape(submissionDate.format(new Date(entry.occurredAt)))}</time>${entry.actorId ? ` · ${escape(entry.actorId)}` : ''} · ${escape(statusLabels[entry.oldStatus])} → ${escape(statusLabels[entry.newStatus])}${entry.reason ? ` · ${escape(Object.hasOwn(returnReasons,entry.reason) ? returnReasons[entry.reason] : entry.reason)}` : ''}</li>`).join('');
 }
-async function moderate(id, message = '') {
+function listingHistoryPanel(history) {
+  return `<section class="panel"><h2>Historique</h2>${history.items.length ? `<ol id="review-history">${moderationHistory(history.items)}</ol>` : '<p>Aucune transition enregistrée.</p>'}
+    <button class="secondary" id="older-history" ${history.nextCursor ? '' : 'hidden'}>Afficher les actions précédentes</button><p id="history-status" role="status"></p></section>`;
+}
+function bindListingHistory(history, base, role) {
   const scope = screen;
-  const base = `/admin/listings/${encodeURIComponent(id)}`;
-  const role = 'admin';
-  const [{data:item, etag}, {data:history}] = await Promise.all([api(base,{role}),api(`${base}/transitions`,{role})]);
-  if (scope !== screen) return;
-  const actions = item.status === 'pending' ? '<button value="approve">Approuver</button><button class="secondary" value="refuse">Refuser</button>' : item.status === 'published' ? '<button class="secondary" value="withdraw">Retirer</button>' : '';
-  setView(`<article class="panel"><p><a href="#moderation">← Retour à la file</a></p><p class="pill">${escape(statusLabels[item.status])}</p><h1 tabindex="-1">${escape(item.title || 'Annonce sans titre')}</h1><p class="muted">Identifiant de l’annonce <code>${escape(item.id)}</code></p>
-    ${message ? `<p role="status">${escape(message)}</p><button class="secondary" id="next-review">Ouvrir le prochain dossier</button><p id="next-review-status" role="status"></p>` : ''}
-    ${listingPresentation(item,'<div data-private-photo></div>')}
-    ${item.submittedAt ? `<p>Soumise le <time datetime="${escape(item.submittedAt)}">${escape(submissionDate.format(new Date(item.submittedAt)))}</time></p>` : ''}
-    <p>Vérification SMS : ${item.phone?.verified ? 'confirmée' : 'absente ou expirée'}</p>
-    ${actions ? `<form><label>Motif de refus ou de retrait<textarea name="reason" maxlength="500"></textarea></label>${notice()}<div class="row">${actions}</div></form>` : ''}</article>
-    <section class="panel"><h2>Historique</h2>${history.items.length ? `<ol id="review-history">${moderationHistory(history.items)}</ol>` : '<p>Aucune transition enregistrée.</p>'}
-    <button class="secondary" id="older-history" ${history.nextCursor ? '' : 'hidden'}>Afficher les actions précédentes</button><p id="history-status" role="status"></p></section>`);
-  void showPrivatePhoto(item, role);
-  bindListingMap(item.map);
   const older = main.querySelector('#older-history');
   const historyList = main.querySelector('#review-history');
   const historyStatus = main.querySelector('#history-status');
@@ -611,6 +600,34 @@ async function moderate(id, message = '') {
       historyStatus.textContent = feedback(error);
     } finally { older.disabled = false; }
   };
+}
+async function ownerHistory(role, id) {
+  const scope = screen;
+  const base = `/me/listings/${encodeURIComponent(id)}`;
+  const [{data:item}, {data:history}] = await Promise.all([ownerRecord(id,role),api(`${base}/transitions`,{role})]);
+  if (scope !== screen) return;
+  setView(`<article class="panel"><p><a href="${ownerHome(role)}">← Retour à mes annonces</a></p>
+    <h1 tabindex="-1">${escape(item.title || 'Annonce sans titre')}</h1><p class="pill">${escape(statusLabels[item.status])}</p></article>
+    ${listingHistoryPanel(history)}`);
+  bindListingHistory(history,base,role);
+}
+async function moderate(id, message = '') {
+  const scope = screen;
+  const base = `/admin/listings/${encodeURIComponent(id)}`;
+  const role = 'admin';
+  const [{data:item, etag}, {data:history}] = await Promise.all([api(base,{role}),api(`${base}/transitions`,{role})]);
+  if (scope !== screen) return;
+  const actions = item.status === 'pending' ? '<button value="approve">Approuver</button><button class="secondary" value="refuse">Refuser</button>' : item.status === 'published' ? '<button class="secondary" value="withdraw">Retirer</button>' : '';
+  setView(`<article class="panel"><p><a href="#moderation">← Retour à la file</a></p><p class="pill">${escape(statusLabels[item.status])}</p><h1 tabindex="-1">${escape(item.title || 'Annonce sans titre')}</h1><p class="muted">Identifiant de l’annonce <code>${escape(item.id)}</code></p>
+    ${message ? `<p role="status">${escape(message)}</p><button class="secondary" id="next-review">Ouvrir le prochain dossier</button><p id="next-review-status" role="status"></p>` : ''}
+    ${listingPresentation(item,'<div data-private-photo></div>')}
+    ${item.submittedAt ? `<p>Soumise le <time datetime="${escape(item.submittedAt)}">${escape(submissionDate.format(new Date(item.submittedAt)))}</time></p>` : ''}
+    <p>Vérification SMS : ${item.phone?.verified ? 'confirmée' : 'absente ou expirée'}</p>
+    ${actions ? `<form><label>Motif de refus ou de retrait<textarea name="reason" maxlength="500"></textarea></label>${notice()}<div class="row">${actions}</div></form>` : ''}</article>
+    ${listingHistoryPanel(history)}`);
+  void showPrivatePhoto(item, role);
+  bindListingMap(item.map);
+  bindListingHistory(history, base, role);
   const next = main.querySelector('#next-review');
   if (next) next.onclick = async () => {
     const status = main.querySelector('#next-review-status');
@@ -648,7 +665,7 @@ async function navigate() {
     try { return decodeURIComponent(segment); } catch { return segment; }
   });
   const [page, role, id] = path;
-  const home = ({fiche:'recherche',modifier:role === 'pro' ? 'espace-pro' : 'mes-annonces',telephone:role === 'pro' ? 'espace-pro' : 'mes-annonces',examen:'moderation'})[page] || page || 'recherche';
+  const home = ({fiche:'recherche',modifier:role === 'pro' ? 'espace-pro' : 'mes-annonces',telephone:role === 'pro' ? 'espace-pro' : 'mes-annonces',historique:role === 'pro' ? 'espace-pro' : 'mes-annonces',examen:'moderation'})[page] || page || 'recherche';
   for (const link of document.querySelectorAll('nav a')) {
     if (link.hash === `#${home}`) link.setAttribute('aria-current','page');
     else link.removeAttribute('aria-current');
@@ -662,6 +679,7 @@ async function navigate() {
     }
     else if (page === 'modifier' || page === 'telephone') await editDeposit(ownerRole(role), id, page === 'telephone');
     else if (page === 'mes-annonces' || page === 'espace-pro') await ownerList(page === 'espace-pro' ? 'pro' : 'person');
+    else if (page === 'historique') await ownerHistory(ownerRole(role), id);
     else if (page === 'moderation') await moderation();
     else if (page === 'examen') await moderate(role);
     else await search();

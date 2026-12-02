@@ -222,6 +222,17 @@ test('publication modérée, droits, audit, retrait et stockage durable', async 
   assert.equal((await call(metricsPath,200,admin)).data.approved,1);
   const audit = await call(mod + '/transitions',200,admin);
   assert.deepEqual(audit.data.items.map(item => item.newStatus),['withdrawn','published','pending']);
+  const authorHistory = await call(own + '/transitions?limit=1',200,personal);
+  assert.deepEqual(authorHistory.data.items,[{
+    occurredAt:audit.data.items[0].occurredAt, oldStatus:'published', newStatus:'withdrawn', reason:'PHONE_CHANGED',
+  }]);
+  const authorNext = await call(own + '/transitions?limit=1&cursor=' + authorHistory.data.nextCursor,200,personal);
+  assert.equal(authorNext.data.items[0].newStatus,'published');
+  await call(own + '/transitions',404,{ role:'pro' });
+  await call(own + '/transitions',401);
+  await call('/me/listings/l_terrain/transitions',404,{ role:'revoque' });
+  await call('/me/listings/l_terrain/transitions',200,{ role:'pro' });
+
   const firstAudit = await call(mod + '/transitions?limit=1',200,admin);
   const secondAudit = await call(mod + '/transitions?limit=1&cursor=' + firstAudit.data.nextCursor,200,admin);
   assert.equal(secondAudit.data.items[0].newStatus,'published');
@@ -262,6 +273,10 @@ test('publication modérée, droits, audit, retrait et stockage durable', async 
   const publicFixture = await call('/admin/listings/l_terrain',200,admin);
   await call('/admin/listings/l_terrain/decisions',200,{ ...admin, etag:publicFixture.etag, body:{ decision:'withdraw', reason:'Dossier en double.' } });
   assert.equal((await call('/me/listings/l_terrain',200,pro)).data.returnReason,'Dossier en double.');
+  const proHistory = await call('/me/listings/l_terrain/transitions',200,pro);
+  assert.equal(proHistory.data.items[0].reason,'Dossier en double.');
+  assert.equal('actorId' in proHistory.data.items[0],false);
+
   await call('/listings/l_terrain',404);
 
 });

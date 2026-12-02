@@ -11,6 +11,7 @@ Version 0.1, proposition pour intégration web, Android et iOS. Exemples fictifs
 | `GET /listings/{id}` | Public | Fiche publique, `404` si absente ou non publiée. |
 | `GET /me/listings?organizationId=&status=` | Authentifié | Sans organisation, annonces personnelles. Avec organisation, annonces de celle-ci pour un membre actif. |
 | `POST /me/listings` | Authentifié | Crée un brouillon avec `category` et, pour une annonce pro, `organizationId`. Retour `201` avec `Location` et `ETag`. |
+| `GET /me/listings/{id}/transitions` | Titulaire ou membre pro actif | Historique paginé avec date, transition et motif éventuel. Les identifiants des intervenants sont réservés à l’audit administrateur. |
 | `GET /me/listings/{id}` | Titulaire ou membre pro actif | Détail privé, état téléphonique et dernier motif de refus. Retour avec `ETag`. |
 | `PATCH /me/listings/{id}` | Titulaire ou membre pro actif | Met à jour les champs métier d’un brouillon, d’une annonce refusée ou retirée. Corps JSON avec les champs modifiés. |
 | `PUT /me/listings/{id}/phone` | Titulaire ou membre pro actif | Corps `{"phone":"+21600000000"}`. Un nouveau numéro enregistré invalide la preuve, annule une revue en cours ou retire l’annonce publiée. Même numéro normalisé renvoie l’état existant. |
