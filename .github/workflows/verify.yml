@@ -76,4 +76,15 @@ jobs:
       - uses: actions/setup-node@v5
         with:
           node-version: '24'
-      - run: bash ios/verify-simulator.sh
+      - name: Compiler l’application et la cible de test
+        run: >-
+          xcodebuild
+          -project ios/TunisieImmobilier.xcodeproj
+          -scheme TunisieImmobilier
+          -configuration Debug
+          -destination 'generic/platform=iOS Simulator'
+          -derivedDataPath "$RUNNER_TEMP/tunisie-ios"
+          CODE_SIGNING_ALLOWED=NO
+          build-for-testing
+      - name: Exécuter la recette sur simulateur
+        run: bash ios/verify-simulator.sh "$RUNNER_TEMP/tunisie-ios"

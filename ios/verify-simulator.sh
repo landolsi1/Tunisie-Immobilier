@@ -27,5 +27,7 @@ trap 'kill "$server_pid" 2>/dev/null || true' EXIT
 curl --fail --retry 10 --retry-connrefused --retry-delay 1 \
   http://127.0.0.1:3000/v1/communes > /dev/null
 xcodebuild -project TunisieImmobilier.xcodeproj -scheme TunisieImmobilier \
-  -configuration Debug -destination "id=$device" \
-  -parallel-testing-enabled NO CODE_SIGNING_ALLOWED=NO test
+  -configuration Debug -destination "id=$device" -destination-timeout 60 \
+  -derivedDataPath "${1:?Indique le répertoire produit par build-for-testing}" \
+  -parallel-testing-enabled NO -test-timeouts-enabled YES \
+  -maximum-test-execution-time-allowance 180 CODE_SIGNING_ALLOWED=NO test-without-building
