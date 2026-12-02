@@ -10,7 +10,7 @@ const returnReasons = {
   SMS_PROOF_EXPIRED:'La vérification SMS a expiré pendant la modération. Vérifie le téléphone puis soumets à nouveau l’annonce.',
   PHONE_CHANGED:'Le numéro a changé. Vérifie-le puis soumets à nouveau l’annonce.',
 };
-const queueFilters = {status:'pending', category:'', sort:'oldest'};
+const queueFilters = {status:'pending', category:'', sort:'oldest', q:''};
 const submissionDate = new Intl.DateTimeFormat('fr-TN',{dateStyle:'medium',timeStyle:'short',timeZone:'Africa/Tunis'});
 let screen = 0;
 let communes;
@@ -456,9 +456,11 @@ function downloadMetrics(data, platform, category) {
 }
 async function moderation() {
   const scope = screen;
-  setView(`${hero('Modération')}<section class="panel" aria-labelledby="metrics-title"><h2 id="metrics-title">Suivi de la modération</h2><label>Période<select id="metrics-period"><option value="7">7 derniers jours</option><option value="30">30 derniers jours</option></select></label><p><button class="secondary" type="button" id="export-metrics" disabled>Exporter en CSV</button></p><div id="metrics" aria-live="polite"></div></section><form class="panel" aria-labelledby="queue-title"><h2 id="queue-title">File de modération</h2><div class="grid"><label>État<select name="status">${options(statusLabels,queueFilters.status)}</select></label>
+  setView(`${hero('Modération')}<section class="panel" aria-labelledby="metrics-title"><h2 id="metrics-title">Suivi de la modération</h2><label>Période<select id="metrics-period"><option value="7">7 derniers jours</option><option value="30">30 derniers jours</option></select></label><p><button class="secondary" type="button" id="export-metrics" disabled>Exporter en CSV</button></p><div id="metrics" aria-live="polite"></div></section><form class="panel" aria-labelledby="queue-title"><h2 id="queue-title">File de modération</h2><div class="grid"><label>État<select name="status">${options(statusLabels,queueFilters.status,'Tous les états')}</select></label>
     <label>Catégorie de l’annonce<select name="category">${options(categoryLabels,queueFilters.category,'Toutes les catégories')}</select></label>
-    <label>Date de soumission<select name="sort">${options({oldest:'Les plus anciennes d’abord',newest:'Les plus récentes d’abord'},queueFilters.sort)}</select></label></div>${notice()}</form><div id="queue"></div><button class="secondary" id="admin-more" hidden>Charger les suivantes</button>`);
+    <label>Date de soumission<select name="sort">${options({oldest:'Les plus anciennes d’abord',newest:'Les plus récentes d’abord'},queueFilters.sort)}</select></label>
+    <label>Titre ou identifiant<input type="search" name="q" maxlength="160" value="${escape(queueFilters.q)}"></label></div>
+    <div class="row"><button type="submit">Rechercher dans la file</button><button class="secondary" type="button" id="clear-queue-search">Effacer la recherche</button></div>${notice()}</form><div id="queue"></div><button class="secondary" id="admin-more" hidden>Charger les suivantes</button>`);
   const form = main.querySelector('form');
   const more = main.querySelector('#admin-more');
   const period = main.querySelector('#metrics-period');
@@ -553,10 +555,20 @@ async function moderation() {
     }
   }
   form.onchange = event => {
+    if (event.target.name === 'q') return;
     queueFilters[event.target.name] = event.target.value;
     void load();
   };
-  form.onsubmit = event => event.preventDefault();
+  form.onsubmit = event => {
+    event.preventDefault();
+    queueFilters.q = form.elements.q.value.trim();
+    void load();
+  };
+  form.querySelector('#clear-queue-search').onclick = () => {
+    form.elements.q.value = '';
+    form.elements.q.focus();
+    form.requestSubmit();
+  };
   more.onclick = () => load(true);
   await load();
 }
@@ -571,7 +583,7 @@ async function moderate(id, message = '') {
   const [{data:item, etag}, {data:history}] = await Promise.all([api(base,{role}),api(`${base}/transitions`,{role})]);
   if (scope !== screen) return;
   const actions = item.status === 'pending' ? '<button value="approve">Approuver</button><button class="secondary" value="refuse">Refuser</button>' : item.status === 'published' ? '<button class="secondary" value="withdraw">Retirer</button>' : '';
-  setView(`<article class="panel"><p><a href="#moderation">← Retour à la file</a></p><p class="pill">${escape(statusLabels[item.status])}</p><h1 tabindex="-1">${escape(item.title || 'Annonce sans titre')}</h1>
+  setView(`<article class="panel"><p><a href="#moderation">← Retour à la file</a></p><p class="pill">${escape(statusLabels[item.status])}</p><h1 tabindex="-1">${escape(item.title || 'Annonce sans titre')}</h1><p class="muted">Identifiant de l’annonce <code>${escape(item.id)}</code></p>
     ${message ? `<p role="status">${escape(message)}</p><button class="secondary" id="next-review">Ouvrir le prochain dossier</button><p id="next-review-status" role="status"></p>` : ''}
     ${listingPresentation(item,'<div data-private-photo></div>')}
     ${item.submittedAt ? `<p>Soumise le <time datetime="${escape(item.submittedAt)}">${escape(submissionDate.format(new Date(item.submittedAt)))}</time></p>` : ''}
@@ -605,7 +617,7 @@ async function moderate(id, message = '') {
     next.disabled = true;
     status.textContent = '';
     try {
-      const {data} = await api(route('/admin/listings',{...queueFilters,status:'pending',limit:2}),{role});
+      const {data} = await api(route('/admin/listings',{category:queueFilters.category,sort:queueFilters.sort,status:'pending',limit:2}),{role});
       if (scope !== screen) return;
       const candidate = data.items.find(entry => entry.id !== id);
       if (candidate) location.hash = '#examen/' + encodeURIComponent(candidate.id);

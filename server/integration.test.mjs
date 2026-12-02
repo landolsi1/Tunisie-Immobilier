@@ -76,6 +76,14 @@ test('publication modérée, droits, audit, retrait et stockage durable', async 
   assert.deepEqual(newest,[...oldest].reverse());
   const filtered = await call(queuePath + '&category=land&sort=newest',200,admin);
   assert.deepEqual(filtered.data.items.map(item => item.id),['l_terrain']);
+  const byId = await call('/admin/listings?q=L_TERRAIN',200,admin);
+  assert.deepEqual(byId.data.items.map(item => item.id),['l_terrain']);
+  const byTitle = await call(queuePath + '&category=guesthouse&q=' + encodeURIComponent('  HOTES  '),200,admin);
+  assert.deepEqual(byTitle.data.items.map(item => item.id),['l_hotes']);
+  assert.deepEqual((await call(queuePath + '&category=land&q=hotes',200,admin)).data.items,[]);
+  await call(queuePath + '&q=' + 'a'.repeat(161),422,admin);
+  await call(queuePath + '&q=hotes',403,personal);
+
   const pagedQueue = await call(queuePath + '&limit=1&sort=newest',200,admin);
   const cursor = encodeURIComponent(pagedQueue.data.nextCursor);
   await call(queuePath + '&limit=1&sort=oldest&cursor=' + cursor,422,admin);

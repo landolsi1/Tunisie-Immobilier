@@ -307,6 +307,9 @@ function moderationMetrics(query) {
     p90Ms: delays.length ? delays[Math.ceil(delays.length * 0.9) - 1] : null,
   };
 }
+function normalizeListingTitle(value) {
+  return value.normalize('NFD').replace(/\p{M}/gu,'').toLocaleLowerCase('fr');
+}
 function operation(req, url, body) {
   const { method, headers } = req;
   const path = url.pathname.slice(4).replace(/\/$/, '').split('/');
@@ -362,11 +365,15 @@ function operation(req, url, body) {
       if (scope === 'me' && org && user.org !== org) fail(403,'FORBIDDEN');
       const status = query.get('status');
       const category = scope === 'admin' ? query.get('category') : null;
+      const term = scope === 'admin' ? (query.get('q') ?? '').trim() : '';
+      if (term.length > 160) validate('q','MAX_LENGTH_160');
+      const normalizedTitle = normalizeListingTitle(term);
       const sort = scope === 'admin' ? query.get('sort') ?? 'oldest' : null;
       if (category !== null && !categories.includes(category)) validate('category','INVALID_CATEGORY');
       if (sort !== null && !['oldest','newest'].includes(sort)) validate('sort','INVALID_SORT');
       const rows = all().filter(item => (scope === 'admin' || (org ? item.organizationId === org : !item.organizationId && item.owner === user.id))
-        && (!status || item.status === status) && (!category || item.category === category));
+        && (!status || item.status === status) && (!category || item.category === category)
+        && (!term || item.id === term.toLowerCase() || (normalizedTitle && normalizeListingTitle(item.title).includes(normalizedTitle))));
       if (scope === 'admin') {
         const direction = sort === 'newest' ? -1 : 1;
         rows.sort((a,b) => direction * ((a.submittedAt ?? '').localeCompare(b.submittedAt ?? '') || a.id.localeCompare(b.id)));
