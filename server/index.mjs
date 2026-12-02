@@ -5,6 +5,7 @@ import { readFile, realpath } from 'node:fs/promises';
 import { extname, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { createAccountStore, sessionCookie } from './accounts.mjs';
+import { communes } from './communes.mjs';
 
 const webRoot = resolve(fileURLToPath(new URL('../web/', import.meta.url)));
 const accountsMode = process.env.WEB_ACCOUNTS === '1';
@@ -42,11 +43,6 @@ const accounts = accountsMode ? createAccountStore(db) : null;
 const now = () => new Date().toISOString();
 const searchPlatforms = ['web','android','ios'];
 const categories = ['land','agricultural_land','guesthouse'];
-const communes = [
-  { id: 'c_tunis', name: 'Tunis', governorate: 'Tunis', latitude: 36.8065, longitude: 10.1815 },
-  { id: 'c_testour', name: 'Testour', governorate: 'Béja', latitude: 36.55, longitude: 9.44 },
-  { id: 'c_hammamet', name: 'Hammamet', governorate: 'Nabeul', latitude: 36.4, longitude: 10.62 },
-];
 const users = {
   'dev-particulier': { id: 'particulier' },
   'dev-pro': { id: 'pro', org: 'org_demo' },
