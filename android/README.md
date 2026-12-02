@@ -13,5 +13,6 @@ Client Android natif du MVP. Il utilise l’API de démonstration disponible sur
 - Sélectionnez **Terrain agricole** puis ouvrez un résultat. La fiche conserve le nom de la commune si aucune application de cartographie ne peut ouvrir le point.
 - Déposez une annonce avec le téléphone fictif `00000001`. Saisissez un code erroné, puis le code de démonstration `123456`. Ajoutez une image JPEG ou PNG de 2 Mio maximum. Vérifiez la photo dans l’aperçu, puis soumettez l’annonce à la modération.
 - Vérifiez que l’annonce et sa photo publique apparaissent seulement après l’approbation par un administrateur.
+- Après **Enregistrer et continuer**, fermez et relancez l’application avant la soumission. **Reprendre le dépôt** recharge les détails enregistrés depuis l’API.
 
 Le jeton de démonstration, l’adresse HTTP et le code SMS sont destinés à ce parcours local.

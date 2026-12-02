@@ -6,6 +6,7 @@ import android.view.ViewGroup;
 import android.widget.EditText;
 import android.widget.TextView;
 
+import androidx.test.core.app.ActivityScenario;
 import androidx.test.ext.junit.rules.ActivityScenarioRule;
 import androidx.test.ext.junit.runners.AndroidJUnit4;
 
@@ -50,6 +51,20 @@ public class ListingFlowTest {
         fill("Usage", "Habitation");
         press("Enregistrer et continuer");
         waitFor(withText("Vérification du téléphone"));
+        activity.getScenario().close();
+        try (ActivityScenario<MainActivity> reopened = ActivityScenario.launch(MainActivity.class)) {
+            waitFor(withText(startsWith("Terrain à Tunis")));
+            press("Reprendre le dépôt");
+            waitFor(withText("Détails · Terrain"));
+            onView(field("Titre")).check(matches(withText("Terrain recette Android")));
+            onView(field("Description")).check(matches(withText("Dossier fictif de recette")));
+            press("Enregistrer et continuer");
+            waitFor(withText("Vérification du téléphone"));
+            finishModerationFlow();
+        }
+    }
+
+    private void finishModerationFlow() throws Exception {
         fill("Téléphone tunisien · 8 chiffres", "00000042");
         press("Recevoir un code");
         waitFor(withText("Code SMS"));
@@ -83,7 +98,11 @@ public class ListingFlowTest {
     }
 
     private static void fill(String label, String value) {
-        onView(new TypeSafeMatcher<View>() {
+        onView(field(label)).perform(scrollTo(), replaceText(value), closeSoftKeyboard());
+    }
+
+    private static Matcher<View> field(String label) {
+        return new TypeSafeMatcher<View>() {
             @Override public void describeTo(Description description) {
                 description.appendText("champ associé à " + label);
             }
@@ -96,7 +115,7 @@ public class ListingFlowTest {
                 TextView caption = (TextView) group.getChildAt(index - 1);
                 return caption.getLabelFor() == view.getId() && label.contentEquals(caption.getText());
             }
-        }).perform(scrollTo(), replaceText(value), closeSoftKeyboard());
+        };
     }
 
     private static void waitFor(Matcher<View> view) {

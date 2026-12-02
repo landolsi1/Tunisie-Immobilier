@@ -3,6 +3,7 @@ package tn.immobilier;
 import android.app.Activity;
 import android.content.ActivityNotFoundException;
 import android.content.Intent;
+import android.content.SharedPreferences;
 import android.graphics.Bitmap;
 import android.graphics.Color;
 import android.net.Uri;
@@ -60,18 +61,17 @@ public final class MainActivity extends Activity {
 
     @Override public void onCreate(Bundle state) {
         super.onCreate(state);
-        if (state != null) {
-            draftId = state.getString("draftId");
-            draftCategory = state.getString("draftCategory");
-        }
+        draftId = getPreferences(MODE_PRIVATE).getString("activeDraftId", null);
         showSearch();
         loadCommunes();
     }
 
-    @Override protected void onSaveInstanceState(Bundle state) {
-        super.onSaveInstanceState(state);
-        state.putString("draftId", draftId);
-        state.putString("draftCategory", draftCategory);
+    private void rememberDraft(String id) {
+        draftId = id;
+        SharedPreferences.Editor editor = getPreferences(MODE_PRIVATE).edit();
+        if (id == null) editor.remove("activeDraftId");
+        else editor.putString("activeDraftId", id);
+        editor.apply();
     }
 
     @Override public void onBackPressed() {
@@ -244,7 +244,20 @@ public final class MainActivity extends Activity {
             return;
         }
         if (draftId != null) {
-            run(() -> api.call("GET", draftPath(), null, null), result -> {
+            run(() -> {
+                try {
+                    return api.call("GET", draftPath(), null, null);
+                } catch (Api.HttpError error) {
+                    if (error.status == 404) return null;
+                    throw error;
+                }
+            }, result -> {
+                String state = result == null ? "" : result.body.optString("status");
+                if (!"draft".equals(state) && !"refused".equals(state) && !"withdrawn".equals(state)) {
+                    rememberDraft(null);
+                    openDeposit();
+                    return;
+                }
                 etag = result.etag;
                 draftCategory = result.body.optString("category", draftCategory);
                 showDetailsForm(result.body);
@@ -258,7 +271,7 @@ public final class MainActivity extends Activity {
         button("Continuer", () -> {
             String selected = CATEGORIES[category.getSelectedItemPosition()];
             run(() -> api.call("POST", "/me/listings", new JSONObject().put("category", selected), null), result -> {
-                draftId = result.body.optString("id");
+                rememberDraft(result.body.optString("id"));
                 draftCategory = selected;
                 etag = result.etag;
                 showDetailsForm(result.body);
@@ -432,7 +445,7 @@ public final class MainActivity extends Activity {
         addStatus();
         button("Soumettre à la modération", () -> run(
             () -> api.call("POST", draftPath() + "/submit", new JSONObject(), etag), submitted -> {
-                draftId = null;
+                rememberDraft(null);
                 draftCategory = null;
                 draftPhone = null;
                 challengeId = null;

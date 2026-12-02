@@ -14,6 +14,16 @@ final class Api {
     private static final String ORIGIN = "http://10.0.2.2:3000";
     private static final String BASE = ORIGIN + "/v1";
 
+    static final class HttpError extends IOException {
+        private static final long serialVersionUID = 1L;
+        final int status;
+
+        HttpError(int status, String message) {
+            super(message);
+            this.status = status;
+        }
+    }
+
     static final class Result {
         final JSONObject body;
         final String etag;
@@ -61,7 +71,7 @@ final class Api {
                 JSONObject json = raw.isEmpty() ? new JSONObject() : new JSONObject(raw);
                 if (!success) {
                     JSONObject error = json.optJSONObject("error");
-                    throw new IOException(errorMessage(error, status, connection.getHeaderField("Retry-After")));
+                    throw new HttpError(status, errorMessage(error, status, connection.getHeaderField("Retry-After")));
                 }
                 return new Result(json, connection.getHeaderField("ETag"));
             }
