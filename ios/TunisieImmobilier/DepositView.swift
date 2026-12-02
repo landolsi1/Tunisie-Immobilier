@@ -109,11 +109,13 @@ struct DepositView: View {
             }
             TextField("Titre", text: $title)
             TextField("Description", text: $description, axis: .vertical)
+                .accessibilityIdentifier("deposit-description")
             TextField("Prix en dinars", text: $price).keyboardType(.decimalPad)
             Picker("Commune", selection: $commune) {
                 Text("Sélectionner").tag("")
                 ForEach(communes) { item in Text(item.name).tag(item.id) }
             }
+            .accessibilityIdentifier("deposit-commune")
             if let communeError {
                 Text(communeError).foregroundStyle(.red)
                 Button("Recharger les communes") { perform(loadLocations) }

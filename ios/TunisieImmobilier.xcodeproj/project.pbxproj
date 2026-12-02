@@ -14,7 +14,7 @@
 		A00000000000000000000015 = {isa = PBXFileReference; explicitFileType = wrapper.application; path = TunisieImmobilier.app; sourceTree = BUILT_PRODUCTS_DIR; };
 		A00000000000000000000021 = {
 			isa = PBXGroup;
-			children = (A00000000000000000000022, A00000000000000000000023,);
+			children = (A00000000000000000000022, A00000000000000000000023, B00000000000000000000021,);
 			sourceTree = "<group>";
 		};
 		A00000000000000000000022 = {
@@ -25,7 +25,7 @@
 		};
 		A00000000000000000000023 = {
 			isa = PBXGroup;
-			children = (A00000000000000000000015,);
+			children = (A00000000000000000000015, B00000000000000000000015,);
 			name = Products;
 			sourceTree = "<group>";
 		};
@@ -58,7 +58,7 @@
 			productRefGroup = A00000000000000000000023;
 			projectDirPath = "";
 			projectRoot = "";
-			targets = (A00000000000000000000031,);
+			targets = (A00000000000000000000031, B00000000000000000000031,);
 		};
 		A00000000000000000000041 = {
 			isa = XCConfigurationList;
@@ -76,6 +76,52 @@
 		A00000000000000000000052 = {isa = XCBuildConfiguration; name = Release; buildSettings = {SDKROOT = iphoneos; IPHONEOS_DEPLOYMENT_TARGET = 17.0; SWIFT_VERSION = 5.0; SWIFT_COMPILATION_MODE = wholemodule;};};
 		A00000000000000000000053 = {isa = XCBuildConfiguration; name = Debug; buildSettings = {INFOPLIST_FILE = TunisieImmobilier/Info.plist; PRODUCT_BUNDLE_IDENTIFIER = tn.tunisieimmobilier.demo; PRODUCT_NAME = "$(TARGET_NAME)"; TARGETED_DEVICE_FAMILY = "1,2";};};
 		A00000000000000000000054 = {isa = XCBuildConfiguration; name = Release; buildSettings = {INFOPLIST_FILE = TunisieImmobilier/Info.plist; PRODUCT_BUNDLE_IDENTIFIER = tn.tunisieimmobilier.demo; PRODUCT_NAME = "$(TARGET_NAME)"; TARGETED_DEVICE_FAMILY = "1,2";};};
+		B00000000000000000000001 = {isa = PBXBuildFile; fileRef = B00000000000000000000011; };
+		B00000000000000000000011 = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ListingFlowTests.swift; sourceTree = "<group>"; };
+		B00000000000000000000015 = {isa = PBXFileReference; explicitFileType = wrapper.cfbundle; path = TunisieImmobilierUITests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
+		B00000000000000000000021 = {
+			isa = PBXGroup;
+			children = (B00000000000000000000011,);
+			path = TunisieImmobilierUITests;
+			sourceTree = "<group>";
+		};
+		B00000000000000000000031 = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = B00000000000000000000042;
+			buildPhases = (B00000000000000000000032,);
+			buildRules = ();
+			dependencies = (B00000000000000000000034,);
+			name = TunisieImmobilierUITests;
+			productName = TunisieImmobilierUITests;
+			productReference = B00000000000000000000015;
+			productType = "com.apple.product-type.bundle.ui-testing";
+		};
+		B00000000000000000000032 = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (B00000000000000000000001,);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		B00000000000000000000034 = {
+			isa = PBXTargetDependency;
+			target = A00000000000000000000031;
+			targetProxy = B00000000000000000000035;
+		};
+		B00000000000000000000035 = {
+			isa = PBXContainerItemProxy;
+			containerPortal = A00000000000000000000033;
+			proxyType = 1;
+			remoteGlobalIDString = A00000000000000000000031;
+			remoteInfo = TunisieImmobilier;
+		};
+		B00000000000000000000042 = {
+			isa = XCConfigurationList;
+			buildConfigurations = (B00000000000000000000053, B00000000000000000000054,);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Debug;
+		};
+		B00000000000000000000053 = {isa = XCBuildConfiguration; name = Debug; buildSettings = {GENERATE_INFOPLIST_FILE = YES; PRODUCT_BUNDLE_IDENTIFIER = tn.tunisieimmobilier.demo.uitests; PRODUCT_NAME = "$(TARGET_NAME)"; TEST_TARGET_NAME = TunisieImmobilier; TARGETED_DEVICE_FAMILY = "1,2";};};
+		B00000000000000000000054 = {isa = XCBuildConfiguration; name = Release; buildSettings = {GENERATE_INFOPLIST_FILE = YES; PRODUCT_BUNDLE_IDENTIFIER = tn.tunisieimmobilier.demo.uitests; PRODUCT_NAME = "$(TARGET_NAME)"; TEST_TARGET_NAME = TunisieImmobilier; TARGETED_DEVICE_FAMILY = "1,2";};};
 	};
 	rootObject = A00000000000000000000033;
 }
