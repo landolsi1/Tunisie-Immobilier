@@ -14,6 +14,7 @@ db.exec(`
   CREATE TABLE IF NOT EXISTS challenges (id TEXT PRIMARY KEY, listing_id TEXT NOT NULL, account TEXT NOT NULL, phone TEXT NOT NULL, version INTEGER NOT NULL, created INTEGER NOT NULL, attempts INTEGER NOT NULL DEFAULT 0, closed TEXT);
   CREATE INDEX IF NOT EXISTS challenge_lookup ON challenges (listing_id, created);
   CREATE TABLE IF NOT EXISTS transitions (listing_id TEXT NOT NULL, data TEXT NOT NULL);
+  CREATE TABLE IF NOT EXISTS listing_photos (listing_id TEXT PRIMARY KEY, mime TEXT NOT NULL, bytes BLOB NOT NULL);
   CREATE TABLE IF NOT EXISTS metadata (key TEXT PRIMARY KEY);
   CREATE TABLE IF NOT EXISTS replays (account TEXT NOT NULL, key TEXT NOT NULL, fingerprint TEXT NOT NULL, result TEXT NOT NULL, PRIMARY KEY(account,key));
 `);
@@ -31,6 +32,7 @@ const users = {
   'dev-revoque': { id: 'revoque' },
 };
 const smsCode = '123456';
+const maxPhotoBytes = 2 * 1024 * 1024;
 const proofDuration = 24 * 60 * 60 * 1000;
 const save = (listing) => db.prepare('INSERT OR REPLACE INTO listings VALUES (?,?)').run(listing.id, JSON.stringify(listing));
 const load = (id) => {
@@ -74,7 +76,10 @@ const privateResult = (l, user, status = 200, headers = {}) => result(detail(l, 
 function proofValid(at) { return Number.isFinite(at) && Date.now() - at < proofDuration; }
 function detail(l, user) {
   const commune = communes.find(item => item.id === l.communeId);
-  const publicInfo = { id: l.id, category: l.category, title: l.title, description: l.description, priceMillimes: l.priceMillimes, attributes: l.attributes, commune: commune ? { id: commune.id, name: commune.name, governorate: commune.governorate } : null, map: commune ? { precision: 'commune', latitude: commune.latitude, longitude: commune.longitude } : null, photos: [], publishedAt: l.publishedAt };
+  const hasPhoto = db.prepare('SELECT 1 FROM listing_photos WHERE listing_id=?').get(l.id);
+  const photoScope = user ? (user.admin ? 'admin/' : 'me/') : '';
+  const photos = hasPhoto ? [`/v1/${photoScope}listings/${l.id}/photo`] : [];
+  const publicInfo = { id: l.id, category: l.category, title: l.title, description: l.description, priceMillimes: l.priceMillimes, attributes: l.attributes, commune: commune ? { id: commune.id, name: commune.name, governorate: commune.governorate } : null, map: commune ? { precision: 'commune', latitude: commune.latitude, longitude: commune.longitude } : null, photos, publishedAt: l.publishedAt };
   if (!user) return publicInfo;
   return { ...publicInfo, communeId: l.communeId, status: l.status, organizationId: l.organizationId, submittedAt: l.submittedAt, updatedAt: l.updatedAt, phone: l.phone ? { masked: '+216 •• ••• ••' + l.phone.at(-1), verified: proofValid(user.admin ? l.submittedProof?.verifiedAt : l.proofs[user.id]) } : null, lastRefusalReason: l.lastRefusalReason };
 }
@@ -126,8 +131,30 @@ function attributes(category, value, complete = false) {
   }
   return normalized;
 }
+function savePhoto(id, encoded) {
+  if (encoded === null) {
+    db.prepare('DELETE FROM listing_photos WHERE listing_id=?').run(id);
+    return;
+  }
+  if (typeof encoded !== 'string' || encoded.length > Math.ceil(maxPhotoBytes / 3) * 4) {
+    validate('photo', 'PHOTO_INVALID');
+  }
+  const bytes = Buffer.from(encoded, 'base64');
+  if (bytes.length > maxPhotoBytes || bytes.toString('base64') !== encoded) validate('photo', 'PHOTO_INVALID');
+  const png = bytes.length >= 24 && bytes.subarray(0, 8).equals(Buffer.from('89504e470d0a1a0a', 'hex'))
+    && bytes.toString('ascii', 12, 16) === 'IHDR';
+  const jpeg = bytes.length >= 5 && bytes.subarray(0, 3).equals(Buffer.from('ffd8ff', 'hex'))
+    && bytes.subarray(-2).equals(Buffer.from('ffd9', 'hex'));
+  if (!png && !jpeg) validate('photo', 'PHOTO_INVALID');
+  db.prepare('INSERT OR REPLACE INTO listing_photos VALUES (?,?,?)').run(id, png ? 'image/png' : 'image/jpeg', bytes);
+}
+function getPhoto(id) {
+  const photo = db.prepare('SELECT mime, bytes FROM listing_photos WHERE listing_id=?').get(id);
+  if (!photo) fail(404, 'NOT_FOUND');
+  return result(photo.bytes, 200, { 'Content-Type': photo.mime, 'X-Content-Type-Options': 'nosniff' });
+}
 function patch(l, body) {
-  allowedFields(body, ['title','description','priceMillimes','communeId','category','attributes']);
+  allowedFields(body, ['title','description','priceMillimes','communeId','category','attributes','photo']);
   if ('category' in body) {
     if (!categories.includes(body.category)) validate('category','INVALID_ENUM');
     if (body.category !== l.category) l.attributes = {};
@@ -146,6 +173,7 @@ function patch(l, body) {
     l.communeId = body.communeId;
   }
   if ('attributes' in body) l.attributes = attributes(l.category, body.attributes);
+  if ('photo' in body) savePhoto(l.id, body.photo);
 }
 function page(items, query) {
   const limit = Number(query.get('limit') ?? 20);
@@ -203,8 +231,11 @@ function operation(req, url, body) {
   }
   if (method === 'GET' && path[0] === 'listings') {
     if (path.length === 1) return result(search(query));
-    const l = path.length === 2 && load(path[1]);
-    if (l?.status === 'published') return result(detail(l));
+    const l = load(path[1]);
+    if (l?.status === 'published') {
+      if (path.length === 2) return result(detail(l));
+      if (path.length === 3 && path[2] === 'photo') return getPhoto(l.id);
+    }
     fail(404,'NOT_FOUND');
   }
   const [scope, collection, id, action, challengeId, suffix] = path;
@@ -225,6 +256,7 @@ function operation(req, url, body) {
       return result(page(rows.map(item => detail(item,user)),query));
     }
     if (path.length === 3) return privateResult(l,user);
+    if (action === 'photo' && path.length === 4) return getPhoto(l.id);
     if (scope === 'admin' && action === 'transitions' && path.length === 4) return result(page(db.prepare('SELECT data FROM transitions WHERE listing_id=? ORDER BY rowid DESC').all(id).map(row => JSON.parse(row.data)),query));
     fail(404,'NOT_FOUND');
   }
@@ -330,13 +362,15 @@ function operation(req, url, body) {
   if (key) db.prepare('INSERT INTO replays VALUES (?,?,?,?)').run(user.id,key,fingerprint,JSON.stringify(response));
   return response;
 }
-async function requestBody(req) {
+async function requestBody(req, url) {
   if (req.method === 'GET') return {};
   const bytes = [];
+  const photoPatch = req.method === 'PATCH' && /^\/v1\/me\/listings\/[^/]+$/.test(url.pathname);
+  const limit = 65536 + (photoPatch ? Math.ceil(maxPhotoBytes / 3) * 4 : 0);
   let size = 0;
   for await (const chunk of req) {
     size += chunk.length;
-    if (size > 65536) fail(413,'PAYLOAD_TOO_LARGE');
+    if (size > limit) fail(413,'PAYLOAD_TOO_LARGE');
     bytes.push(chunk);
   }
   if (!size) return {};
@@ -350,11 +384,11 @@ const server = createServer(async (req,res) => {
   try {
     const url = new URL(req.url,'http://localhost');
     if (url.pathname.startsWith('/v1/')) {
-      const body = await requestBody(req);
+      const body = await requestBody(req, url);
       transaction(expirePending);
       const { value,status,headers } = transaction(() => operation(req,url,body));
       res.writeHead(status,{ 'Content-Type':'application/json; charset=utf-8', 'Cache-Control':'no-store', ...headers });
-      res.end(JSON.stringify(value));
+      res.end(value instanceof Uint8Array ? value : JSON.stringify(value));
       return;
     }
     if (!['GET','HEAD'].includes(req.method)) fail(404,'NOT_FOUND');

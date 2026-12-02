@@ -65,7 +65,23 @@ test('publication modérée, droits, audit, retrait et stockage durable', async 
   await call(own + '/submit',409,{ ...personal, etag:draft.etag, body:{} });
   const details = await call(own,200,{ ...personal, etag:draft.etag, method:'PATCH', body:{ title:'Parcelle fictive', description:'Terrain de démo', communeId:'c_testour', priceMillimes:80000000, attributes:{ areaHectares:2, farmingType:'Oliveraie', irrigation:'yes' } } });
   assert.equal(details.data.attributes.areaM2,20000);
-  const phone = await call(own + '/phone',200,{ ...personal, etag:details.etag, method:'PUT', body:{ phone:'+21600000001' } });
+  const png = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aA1sAAAAASUVORK5CYII=';
+  await call(own,422,{ ...personal, etag:details.etag, method:'PATCH', body:{ photo:'bm90IGFuIGltYWdl' } });
+  const uploaded = await call(own,200,{ ...personal, etag:details.etag, method:'PATCH', body:{ photo:png } });
+  async function checkPhoto(path, status, role) {
+    const headers = role ? { Authorization:'Bearer dev-' + role } : {};
+    const response = await fetch(api + path,{ headers });
+    assert.equal(response.status,status,path);
+    if (status === 200) {
+      assert.equal(response.headers.get('content-type'),'image/png');
+      assert.equal(Buffer.from(await response.arrayBuffer()).toString('base64'),png);
+    } else await response.arrayBuffer();
+  }
+  assert.deepEqual(uploaded.data.photos,['/v1' + own + '/photo']);
+  await checkPhoto(own + '/photo',200,'particulier');
+  await checkPhoto(own + '/photo',404,'pro');
+  await checkPhoto(publicPath + '/photo',404);
+  const phone = await call(own + '/phone',200,{ ...personal, etag:uploaded.etag, method:'PUT', body:{ phone:'+21600000001' } });
   const code = await call(own + '/sms-challenges',202,{ ...personal, etag:phone.etag, body:{} });
   await call(own + '/sms-challenges',429,{ ...personal, etag:phone.etag, body:{} });
   const verify = own + '/sms-challenges/' + code.data.challengeId + '/verify';
@@ -77,9 +93,12 @@ test('publication modérée, droits, audit, retrait et stockage durable', async 
   assert.equal(pending.data.status,'pending');
   assert.ok((await call('/admin/listings?status=pending',200,admin)).data.items.some(item => item.id === draft.data.id));
   const review = await call(mod,200,admin);
+  await checkPhoto(mod + '/photo',200,'admin');
   const published = await call(mod + '/decisions',200,{ ...admin, etag:review.etag, body:{ decision:'approve' } });
   await call(mod + '/decisions',412,{ ...admin, etag:review.etag, body:{ decision:'refuse', reason:'Motif de test' } });
   const viewed = await call(publicPath,200);
+  assert.deepEqual(viewed.data.photos,['/v1' + publicPath + '/photo']);
+  await checkPhoto(publicPath + '/photo',200);
   assert.equal(viewed.data.map.precision,'commune');
   assert.equal('phone' in viewed.data,false);
   const list = await call('/listings?category=agricultural_land&communeId=c_testour&irrigation=yes',200);
@@ -92,6 +111,12 @@ test('publication modérée, droits, audit, retrait et stockage durable', async 
   await stop();
   api = await start();
   await call(publicPath,404);
+  await checkPhoto(publicPath + '/photo',404);
+  await checkPhoto(own + '/photo',200,'particulier');
+  const current = await call(own,200,personal);
+  const removed = await call(own,200,{ ...personal, etag:current.etag, method:'PATCH', body:{ photo:null } });
+  assert.deepEqual(removed.data.photos,[]);
+  await checkPhoto(own + '/photo',404,'particulier');
   const audit = await call(mod + '/transitions',200,admin);
   assert.deepEqual(audit.data.items.map(item => item.newStatus),['withdrawn','published','pending']);
 });

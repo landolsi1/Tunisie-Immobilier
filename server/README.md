@@ -4,4 +4,4 @@ Requiert Node.js 24. Depuis la racine du dépôt, lancer `node server/index.mjs`
 
 Les rôles de démonstration utilisent les jetons Bearer `dev-particulier`, `dev-pro`, `dev-admin` et `dev-revoque`. L’organisation active est `org_demo`. Les fiches de démonstration `l_terrain`, `l_agricole`, `l_hotes` utilisent respectivement `c_tunis`, `c_testour` et `c_hammamet`. Le simulateur valide le code fixe `123456` et n’envoie aucun SMS.
 
-Cette tranche utilise SQLite et des identités fictives embarquées. Le schéma PostgreSQL, l’intégration média et l’authentification de production restent des chantiers distincts. La recherche parcourt les annonces SQLite en mémoire pour ces volumes de démonstration.
+Cette tranche utilise SQLite et des identités fictives embarquées. La photo de couverture est stockée dans SQLite avec un plafond de 2 Mio. Le schéma PostgreSQL, le stockage média de production et l’authentification de production restent des chantiers distincts. La recherche parcourt les annonces SQLite en mémoire pour ces volumes de démonstration.

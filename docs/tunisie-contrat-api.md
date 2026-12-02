@@ -54,7 +54,9 @@ Le détail privé ajoute `status`, `organizationId` nullable, `submittedAt` null
 | `agricultural_land` · Terrain agricole | `areaM2` > 0, `farmingType` non vide, `irrigation` parmi `yes`, `no`, `unknown`. L’écriture accepte l’alternative `areaHectares` et convertit par multiplication par 10 000. |
 | `guesthouse` · Maison d’hôtes | `rooms` et `guestCapacity`, entiers positifs, `amenities`, tableau de chaînes non dupliquées pouvant être vide. |
 
-Une écriture fournit les attributs de la catégorie courante. Au changement de catégorie, le serveur remplace les attributs antérieurs et rejette les champs incompatibles. Les états `unknown` peuvent être représentés par `NULL` en SQL. Les URL de photos en sortie proviennent de références média gérées par le serveur. Le téléversement média est à contractualiser avec les clients.
+Une écriture fournit les attributs de la catégorie courante. Au changement de catégorie, le serveur remplace les attributs antérieurs et rejette les champs incompatibles. Les états `unknown` peuvent être représentés par `NULL` en SQL. Les URL de photos en sortie proviennent de références média gérées par le serveur. Le client web peut joindre une photo de couverture facultative en passant `photo` dans le corps du PATCH auteur. Ce champ accepte les octets d’un JPEG ou PNG en Base64 standard, jusqu’à 2 Mio avant encodage. Une valeur `null` supprime la photo et un champ omis conserve la photo existante. Les mêmes droits, états éditables et conditions ETag que pour les autres champs s’appliquent.
+
+Les URL renvoyées dans `photos` sont relatives à l’origine du serveur. Le suffixe `/photo` renvoie les octets et le type MIME de l’image, à partir de la fiche publique lorsque l’annonce est publiée ou à partir de la fiche privée avec les droits de cette fiche. Sans photo, le tableau est vide et la route répond `404`.
 
 ## Transitions, SMS et concurrence
 

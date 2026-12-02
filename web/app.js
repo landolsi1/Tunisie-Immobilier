@@ -32,7 +32,7 @@ async function api(path, {role, method = 'GET', body, etag} = {}) {
   const data = await response.json();
   if (!response.ok) {
     const error = new Error(data.error?.message || 'La demande a échoué.');
-    error.code = data.error?.code;
+    error.code = data.error?.fields?.photo ?? data.error?.code;
     error.status = response.status;
     error.retryAfter = response.headers.get('Retry-After');
     throw error;
@@ -41,6 +41,7 @@ async function api(path, {role, method = 'GET', body, etag} = {}) {
 }
 function feedback(error) {
   const messages = {
+    PHOTO_INVALID: 'Choisis une image JPEG ou PNG de 2 Mio maximum.',
     CHALLENGE_SUPERSEDED:'Ce code a été remplacé. Saisis le plus récent.',
     SMS_CODE_EXPIRED:'Ce code a expiré. Demande un nouveau code.',
     SMS_CODE_INVALID:'Le code saisi est incorrect.',
@@ -86,6 +87,36 @@ function image(item, detail = false) {
   const url = item.photos?.[0];
   if (typeof url !== 'string' || !/^https?:\/\/|^\/(?!\/)/i.test(url)) return '';
   return `<img ${detail ? 'class="photo"' : ''} src="${escape(url)}" alt="">`;
+}
+async function showPrivatePhoto(item, role) {
+  const target = main.querySelector('[data-private-photo]');
+  const url = item.photos?.[0];
+  if (!target || !url) return;
+  try {
+    const response = await fetch(url, {headers:{Authorization:`Bearer ${tokens[role]}`}});
+    if (!response.ok) throw new Error();
+    const source = URL.createObjectURL(await response.blob());
+    const photo = document.createElement('img');
+    photo.className = 'photo';
+    photo.alt = 'Photo de couverture';
+    photo.onload = () => URL.revokeObjectURL(source);
+    photo.onerror = () => {
+      URL.revokeObjectURL(source);
+      target.textContent = 'Photo indisponible.';
+    };
+    photo.src = source;
+    target.replaceChildren(photo);
+  } catch {
+    target.textContent = 'Photo indisponible.';
+  }
+}
+function encodePhoto(file) {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve(reader.result.split(',')[1]);
+    reader.onerror = () => reject(new Error('Impossible de lire la photo.'));
+    reader.readAsDataURL(file);
+  });
 }
 function locationText(item) {
   return item.commune?.name || 'Commune à renseigner';
@@ -232,9 +263,16 @@ async function editDeposit(role, id, modifyPhone = false) {
     phoneStep(record, role);
     return;
   }
-  depositPanel('Informations de l’annonce', `<p class="pill">${escape(categoryLabels[item.category])}</p><form>${dataFields(item, labels)}${notice()}<button>Continuer</button></form>`);
+  depositPanel('Informations de l’annonce', `<p class="pill">${escape(categoryLabels[item.category])}</p><form>${dataFields(item, labels)}<label>Photo de couverture (JPEG ou PNG, 2 Mio maximum)<input name="photo" type="file" accept="image/jpeg,image/png"></label>${item.photos?.length ? '<div data-private-photo></div><label><input type="checkbox" name="removePhoto"> Supprimer la photo actuelle</label>' : ''}${notice()}<button>Continuer</button></form>`);
+  void showPrivatePhoto(item, role);
   action(main.querySelector('form'), async data => {
-    const updated = await api(`/me/listings/${encodeURIComponent(id)}`, {method:'PATCH', role, etag:record.etag, body:businessData(data,item.category)});
+    const body = businessData(data, item.category);
+    const file = data.get('photo');
+    if (file?.name) {
+      if (file.size > 2 * 1024 * 1024) throw new Error('Choisis une image de 2 Mio maximum.');
+      body.photo = await encodePhoto(file);
+    } else if (data.has('removePhoto')) body.photo = null;
+    const updated = await api(`/me/listings/${encodeURIComponent(id)}`, {method:'PATCH', role, etag:record.etag, body});
     if (scope === screen) phoneStep(updated,role);
   });
 }
@@ -301,7 +339,8 @@ function codeStep(record, challenge, role) {
 function previewStep(record, role) {
   const scope = screen;
   const item = record.data;
-  depositPanel('Aperçu de l’annonce', `<h2>${escape(item.title)}</h2><p>${escape(categoryLabels[item.category])} · ${escape(locationText(item))} · ${escape(price(item))}</p><p>${escape(details(item))}</p><p>${escape(item.description)}</p><p class="pill">Numéro vérifié</p><form>${notice()}<button>Soumettre à la modération</button></form>`);
+  depositPanel('Aperçu de l’annonce', `<h2>${escape(item.title)}</h2><p>${escape(categoryLabels[item.category])} · ${escape(locationText(item))} · ${escape(price(item))}</p><p>${escape(details(item))}</p><p>${escape(item.description)}</p><div data-private-photo></div><p class="pill">Numéro vérifié</p><form>${notice()}<button>Soumettre à la modération</button></form>`);
+  void showPrivatePhoto(item, role);
   action(main.querySelector('form'), async () => {
     await api(`/me/listings/${encodeURIComponent(item.id)}/submit`, {method:'POST', role, etag:record.etag});
     if (scope !== screen) return;
@@ -381,10 +420,11 @@ async function moderate(id) {
   const [{data:item, etag}, {data:history}] = await Promise.all([api(base,{role}),api(`${base}/transitions`,{role})]);
   if (scope !== screen) return;
   const actions = item.status === 'pending' ? '<button value="approve">Approuver</button><button class="secondary" value="refuse">Refuser</button>' : item.status === 'published' ? '<button class="secondary" value="withdraw">Retirer</button>' : '';
-  setView(`<article class="panel"><p><a href="#moderation">← Retour à la file</a></p><p class="pill">${escape(statusLabels[item.status])}</p><h1 tabindex="-1">${escape(item.title || 'Annonce sans titre')}</h1><p>${escape(categoryLabels[item.category])} · ${escape(locationText(item))} · ${escape(price(item))}</p><p>${escape(details(item))}</p><p>${escape(item.description)}</p><p>Vérification SMS : ${item.phone?.verified ? 'confirmée' : 'absente'}</p>
+  setView(`<article class="panel"><p><a href="#moderation">← Retour à la file</a></p><p class="pill">${escape(statusLabels[item.status])}</p><h1 tabindex="-1">${escape(item.title || 'Annonce sans titre')}</h1><p>${escape(categoryLabels[item.category])} · ${escape(locationText(item))} · ${escape(price(item))}</p><p>${escape(details(item))}</p><p>${escape(item.description)}</p><div data-private-photo></div><p>Vérification SMS : ${item.phone?.verified ? 'confirmée' : 'absente'}</p>
     ${actions ? `<form><label>Motif de refus ou de retrait<textarea name="reason"></textarea></label>${notice()}<div class="row">${actions}</div></form>` : ''}</article>
     <section class="panel"><h2>Historique</h2>${history.items.length ? `<ol>${history.items.map(entry => `<li>${escape(entry.createdAt ?? entry.occurredAt ?? entry.timestamp ?? entry.at)} · ${escape(entry.actorId ?? entry.actor)} · ${escape(statusLabels[entry.oldStatus] ?? entry.oldStatus)} → ${escape(statusLabels[entry.newStatus] ?? entry.newStatus)}${entry.reason ? ` · ${escape(entry.reason)}` : ''}</li>`).join('')}</ol>` : '<p>Aucune transition enregistrée.</p>'}</section>`);
   const form = main.querySelector('form');
+  void showPrivatePhoto(item, role);
   if (form) action(form, async (data, button) => {
     const decision = button?.value || 'approve';
     const reason = data.get('reason').trim();
