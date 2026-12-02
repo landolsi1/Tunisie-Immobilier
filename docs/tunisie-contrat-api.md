@@ -19,7 +19,7 @@ Version 0.1, proposition pour intégration web, Android et iOS. Exemples fictifs
 | `POST /me/listings/{id}/submit` | Titulaire ou membre pro actif | Valide les champs de publication, la preuve SMS du demandeur et inscrit l’annonce en modération. |
 | `POST /me/listings/{id}/withdraw` | Titulaire ou membre pro actif | Retire une annonce en modération ou publiée. |
 | `GET /admin/moderation-metrics?days=7` | Admin | Stock actuel et indicateurs agrégés sur 7 ou 30 jours glissants. |
-| `GET /admin/listings?status=pending` | Admin | File par date de soumission croissante, identifiant en départage. |
+| `GET /admin/listings?status=pending` | Admin | File filtrable par `category` et triable par date de soumission avec `sort=oldest` (par défaut) ou `sort=newest`. L’identifiant départage les dates identiques. |
 | `GET /admin/listings/{id}` | Admin | Brouillon soumis à modération, tel que revu, avec statut, preuve SMS résumée et `ETag`. |
 | `GET /admin/listings/{id}/transitions` | Admin | Historique paginé avec acteur, date, transition et motif le cas échéant. |
 | `POST /admin/listings/{id}/decisions` | Admin | Corps `{"decision":"approve"}`, `{"decision":"refuse","reason":"…"}` ou `{"decision":"withdraw","reason":"…"}`. Refus et retrait admin exigent un motif non vide. |

@@ -356,8 +356,18 @@ function operation(req, url, body) {
       const org = query.get('organizationId');
       if (scope === 'me' && org && user.org !== org) fail(403,'FORBIDDEN');
       const status = query.get('status');
-      const rows = all().filter(item => (scope === 'admin' || (org ? item.organizationId === org : !item.organizationId && item.owner === user.id)) && (!status || item.status === status));
-      rows.sort((a,b) => scope === 'admin' ? (a.submittedAt ?? '').localeCompare(b.submittedAt ?? '') || a.id.localeCompare(b.id) : b.updatedAt.localeCompare(a.updatedAt) || b.id.localeCompare(a.id));
+      const category = scope === 'admin' ? query.get('category') : null;
+      const sort = scope === 'admin' ? query.get('sort') ?? 'oldest' : null;
+      if (category !== null && !categories.includes(category)) validate('category','INVALID_CATEGORY');
+      if (sort !== null && !['oldest','newest'].includes(sort)) validate('sort','INVALID_SORT');
+      const rows = all().filter(item => (scope === 'admin' || (org ? item.organizationId === org : !item.organizationId && item.owner === user.id))
+        && (!status || item.status === status) && (!category || item.category === category));
+      if (scope === 'admin') {
+        const direction = sort === 'newest' ? -1 : 1;
+        rows.sort((a,b) => direction * ((a.submittedAt ?? '').localeCompare(b.submittedAt ?? '') || a.id.localeCompare(b.id)));
+      } else {
+        rows.sort((a,b) => b.updatedAt.localeCompare(a.updatedAt) || b.id.localeCompare(a.id));
+      }
       return result(page(rows.map(item => detail(item,user)),query));
     }
     if (path.length === 3) return privateResult(l,user);

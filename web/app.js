@@ -6,6 +6,8 @@ const tokens = {person:'dev-particulier', pro:'dev-pro', admin:'dev-admin'};
 const proOrganization = 'org_demo';
 const prices = new Intl.NumberFormat('fr-TN', {style:'currency', currency:'TND', maximumFractionDigits:3});
 const searchState = new URLSearchParams();
+const queueFilters = {status:'pending', category:'', sort:'oldest'};
+const submissionDate = new Intl.DateTimeFormat('fr-TN',{dateStyle:'medium',timeStyle:'short',timeZone:'Africa/Tunis'});
 let screen = 0;
 let communes;
 let enrollment;
@@ -437,7 +439,9 @@ function downloadMetrics(data, platform, category) {
 }
 async function moderation() {
   const scope = screen;
-  setView(`${hero('Modération')}<section class="panel" aria-labelledby="metrics-title"><h2 id="metrics-title">Suivi de la modération</h2><label>Période<select id="metrics-period"><option value="7">7 derniers jours</option><option value="30">30 derniers jours</option></select></label><p><button class="secondary" type="button" id="export-metrics" disabled>Exporter en CSV</button></p><div id="metrics" aria-live="polite"></div></section><form class="panel"><label>État<select name="status">${options(statusLabels,'pending')}</select></label>${notice()}</form><div id="queue"></div><button class="secondary" id="admin-more" hidden>Charger les suivantes</button>`);
+  setView(`${hero('Modération')}<section class="panel" aria-labelledby="metrics-title"><h2 id="metrics-title">Suivi de la modération</h2><label>Période<select id="metrics-period"><option value="7">7 derniers jours</option><option value="30">30 derniers jours</option></select></label><p><button class="secondary" type="button" id="export-metrics" disabled>Exporter en CSV</button></p><div id="metrics" aria-live="polite"></div></section><form class="panel" aria-labelledby="queue-title"><h2 id="queue-title">File de modération</h2><div class="grid"><label>État<select name="status">${options(statusLabels,queueFilters.status)}</select></label>
+    <label>Catégorie de l’annonce<select name="category">${options(categoryLabels,queueFilters.category,'Toutes les catégories')}</select></label>
+    <label>Date de soumission<select name="sort">${options({oldest:'Les plus anciennes d’abord',newest:'Les plus récentes d’abord'},queueFilters.sort)}</select></label></div>${notice()}</form><div id="queue"></div><button class="secondary" id="admin-more" hidden>Charger les suivantes</button>`);
   const form = main.querySelector('form');
   const more = main.querySelector('#admin-more');
   const period = main.querySelector('#metrics-period');
@@ -502,22 +506,44 @@ async function moderation() {
   void loadMetrics();
   let cursor;
   let request = 0;
+  const queue = main.querySelector('#queue');
+  const errorMessage = form.querySelector('[role="alert"]');
   async function load(append = false) {
     const latest = ++request;
-    const {data} = await api(route('/admin/listings',{status:form.elements.status.value, cursor:append ? cursor : ''}),{role:'admin'});
-    if (scope !== screen || latest !== request) return;
-    cursor = data.nextCursor;
-    more.hidden = !cursor;
-    const queue = main.querySelector('#queue');
-    const html = data.items.map(item => `<article class="panel"><p class="pill">${escape(statusLabels[item.status])}</p><h2>${escape(item.title || 'Annonce sans titre')}</h2><p>${escape(categoryLabels[item.category])} · ${escape(locationText(item))}</p><a class="button secondary" href="#examen/${encodeURIComponent(item.id)}">Examiner</a></article>`).join('');
-    if (append) queue.insertAdjacentHTML('beforeend',html);
-    else queue.innerHTML = html || '<p>Aucune annonce dans cette file.</p>';
+    errorMessage.textContent = '';
+    if (!append) {
+      cursor = null;
+      more.hidden = true;
+      queue.innerHTML = '<p role="status">Chargement de la file…</p>';
+    }
+    more.disabled = true;
+    try {
+      const {data} = await api(route('/admin/listings',{...queueFilters, cursor:append ? cursor : ''}),{role:'admin'});
+      if (scope !== screen || latest !== request) return;
+      cursor = data.nextCursor;
+      more.hidden = !cursor;
+      const html = data.items.map(item => `<article class="panel"><p class="pill">${escape(statusLabels[item.status])}</p><h2>${escape(item.title || 'Annonce sans titre')}</h2><p>${escape(categoryLabels[item.category])} · ${escape(locationText(item))}</p>
+        ${item.submittedAt ? `<p>Soumise le <time datetime="${escape(item.submittedAt)}">${escape(submissionDate.format(new Date(item.submittedAt)))}</time></p>` : ''}
+        <a class="button secondary" href="#examen/${encodeURIComponent(item.id)}">Examiner</a></article>`).join('');
+      if (append) queue.insertAdjacentHTML('beforeend',html);
+      else queue.innerHTML = html || '<p>Aucune annonce dans cette file.</p>';
+    } catch (error) {
+      if (scope !== screen || latest !== request) return;
+      if (!append) queue.replaceChildren();
+      errorMessage.textContent = feedback(error);
+    } finally {
+      if (latest === request) more.disabled = false;
+    }
   }
-  function showError(error) { form.querySelector('[role="alert"]').textContent = feedback(error); }
-  form.elements.status.onchange = () => load().catch(showError);
-  more.onclick = () => load(true).catch(showError);
+  form.onchange = event => {
+    queueFilters[event.target.name] = event.target.value;
+    void load();
+  };
+  form.onsubmit = event => event.preventDefault();
+  more.onclick = () => load(true);
   await load();
 }
+
 async function moderate(id) {
   const scope = screen;
   const base = `/admin/listings/${encodeURIComponent(id)}`;

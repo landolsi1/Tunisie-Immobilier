@@ -66,6 +66,22 @@ test('publication modérée, droits, audit, retrait et stockage durable', async 
   const metricsPath = '/admin/moderation-metrics';
   await call(metricsPath,401);
   await call(metricsPath,403,personal);
+  const queuePath = '/admin/listings?status=published';
+  await call(queuePath + '&category=invalid',422,admin);
+  await call(queuePath + '&sort=invalid',422,admin);
+  await call(queuePath + '&category=land&sort=newest',403,personal);
+  const oldest = (await call(queuePath,200,admin)).data.items.map(item => item.id);
+  const newest = (await call(queuePath + '&sort=newest',200,admin)).data.items.map(item => item.id);
+  assert.equal(oldest.length,3);
+  assert.deepEqual(newest,[...oldest].reverse());
+  const filtered = await call(queuePath + '&category=land&sort=newest',200,admin);
+  assert.deepEqual(filtered.data.items.map(item => item.id),['l_terrain']);
+  const pagedQueue = await call(queuePath + '&limit=1&sort=newest',200,admin);
+  const cursor = encodeURIComponent(pagedQueue.data.nextCursor);
+  await call(queuePath + '&limit=1&sort=oldest&cursor=' + cursor,422,admin);
+  const nextQueue = await call(queuePath + '&limit=1&sort=newest&cursor=' + cursor,200,admin);
+  assert.equal(nextQueue.data.items[0].id,newest[1]);
+
   await call(metricsPath + '?days=1',422,admin);
   await call(metricsPath + '?platform=desktop',422,admin);
   await call(metricsPath + '?category=apartment',422,admin);
