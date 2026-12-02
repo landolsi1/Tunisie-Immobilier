@@ -202,21 +202,34 @@ async function search() {
   };
   await load();
 }
+function listingPresentation(item, photo) {
+  const place = escape(locationText(item));
+  const map = item.map;
+  const hasMap = map?.precision === 'commune' && Number.isFinite(map.latitude) && Number.isFinite(map.longitude);
+  return `<p class="pill">${escape(categoryLabels[item.category])}</p><p><strong>${escape(price(item))}</strong> · ${place}</p>${photo}
+    <h2>Caractéristiques</h2><p>${escape(details(item))}</p><p>${escape(item.description)}</p>
+    <h2>Localisation</h2><p>${place}${item.commune ? ' · Localisation approximative à la commune' : ''}</p>
+    <div class="map" data-listing-map>${hasMap ? '<button type="button" data-load-map>Afficher la carte</button>' : '<p>Carte indisponible pour cette commune.</p>'}</div>`;
+}
+function bindListingMap(map) {
+  const container = main.querySelector('[data-listing-map]');
+  const button = container?.querySelector('[data-load-map]');
+  if (!button) return;
+  button.onclick = () => {
+    const {latitude: lat, longitude: lon} = map;
+    const bbox = [lon-.035,lat-.025,lon+.035,lat+.025].join(',');
+    const source = route('https://www.openstreetmap.org/export/embed.html', {bbox, layer:'mapnik', marker:`${lat},${lon}`});
+    const external = route('https://www.openstreetmap.org/', {mlat:lat, mlon:lon});
+    container.innerHTML = `<iframe title="Carte de la commune" referrerpolicy="no-referrer" src="${escape(source)}"></iframe><p><a href="${escape(external)}#map=13/${lat}/${lon}">Ouvrir la carte dans OpenStreetMap</a></p>`;
+    container.querySelector('a').focus();
+  };
+}
 async function publicDetail(id, searchId) {
   const scope = screen;
   const {data:item} = await api(route(`/listings/${encodeURIComponent(id)}`,{searchId}));
   if (scope !== screen) return;
-  const place = escape(locationText(item));
-  const map = item.map;
-  const hasMap = map?.precision === 'commune' && Number.isFinite(map.latitude) && Number.isFinite(map.longitude);
-  setView(`<article class="panel"><p><a href="#recherche">← Retour aux résultats</a></p><p class="pill">${escape(categoryLabels[item.category])}</p><h1 tabindex="-1">${escape(item.title)}</h1><p><strong>${escape(price(item))}</strong> · ${place}</p>${image(item,true)}<h2>Caractéristiques</h2><p>${escape(details(item))}</p><p>${escape(item.description)}</p><h2>Localisation</h2><p>${place} · Localisation approximative à la commune</p><div class="map" id="map">${hasMap ? '<button id="load-map">Afficher la carte</button>' : '<p>Carte indisponible pour cette commune.</p>'}</div></article>`);
-  const button = main.querySelector('#load-map');
-  if (button) button.onclick = () => {
-    const {latitude: lat, longitude: lon} = map;
-    const bbox = [lon-.035,lat-.025,lon+.035,lat+.025].join(',');
-    const source = route('https://www.openstreetmap.org/export/embed.html', {bbox, layer:'mapnik', marker:`${lat},${lon}`});
-    main.querySelector('#map').innerHTML = `<iframe title="Carte de la commune" referrerpolicy="no-referrer" src="${escape(source)}"></iframe><p><a href="${escape(route('https://www.openstreetmap.org/', {mlat:lat, mlon:lon}))}#map=13/${lat}/${lon}">Ouvrir la carte dans OpenStreetMap</a></p>`;
-  };
+  setView(`<article class="panel"><p><a href="#recherche">← Retour aux résultats</a></p><h1 tabindex="-1">${escape(item.title)}</h1>${listingPresentation(item,image(item,true))}</article>`);
+  bindListingMap(item.map);
 }
 function field(name, label, value = '', type = 'text', rules = '') {
   return `<label>${label}<input name="${name}" type="${type}" value="${escape(value)}" ${rules}></label>`;
@@ -560,13 +573,14 @@ async function moderate(id, message = '') {
   const actions = item.status === 'pending' ? '<button value="approve">Approuver</button><button class="secondary" value="refuse">Refuser</button>' : item.status === 'published' ? '<button class="secondary" value="withdraw">Retirer</button>' : '';
   setView(`<article class="panel"><p><a href="#moderation">← Retour à la file</a></p><p class="pill">${escape(statusLabels[item.status])}</p><h1 tabindex="-1">${escape(item.title || 'Annonce sans titre')}</h1>
     ${message ? `<p role="status">${escape(message)}</p><button class="secondary" id="next-review">Ouvrir le prochain dossier</button><p id="next-review-status" role="status"></p>` : ''}
-    <p>${escape(categoryLabels[item.category])} · ${escape(locationText(item))} · ${escape(price(item))}</p><p>${escape(details(item))}</p><p>${escape(item.description)}</p><div data-private-photo></div>
+    ${listingPresentation(item,'<div data-private-photo></div>')}
     ${item.submittedAt ? `<p>Soumise le <time datetime="${escape(item.submittedAt)}">${escape(submissionDate.format(new Date(item.submittedAt)))}</time></p>` : ''}
     <p>Vérification SMS : ${item.phone?.verified ? 'confirmée' : 'absente ou expirée'}</p>
     ${actions ? `<form><label>Motif de refus ou de retrait<textarea name="reason" maxlength="500"></textarea></label>${notice()}<div class="row">${actions}</div></form>` : ''}</article>
     <section class="panel"><h2>Historique</h2>${history.items.length ? `<ol id="review-history">${moderationHistory(history.items)}</ol>` : '<p>Aucune transition enregistrée.</p>'}
     <button class="secondary" id="older-history" ${history.nextCursor ? '' : 'hidden'}>Afficher les actions précédentes</button><p id="history-status" role="status"></p></section>`);
   void showPrivatePhoto(item, role);
+  bindListingMap(item.map);
   const older = main.querySelector('#older-history');
   const historyList = main.querySelector('#review-history');
   const historyStatus = main.querySelector('#history-status');
