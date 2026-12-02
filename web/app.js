@@ -129,8 +129,8 @@ function details(item) {
   if (item.category === 'guesthouse') return [values.rooms != null && `${values.rooms} chambres`, values.guestCapacity != null && `${values.guestCapacity} personnes`, values.amenities?.join(', ')].filter(Boolean).join(' · ');
   return [values.areaM2 != null && `${values.areaM2} m²`, values.usage || values.farmingType, values.buildability && `Constructibilité : ${choices[values.buildability]}`, values.irrigation && `Irrigation : ${choices[values.irrigation]}`].filter(Boolean).join(' · ');
 }
-function listingCard(item) {
-  return `<article class="card">${image(item)}<p class="pill">${escape(categoryLabels[item.category])}</p><h2>${escape(item.title)}</h2><p><strong>${escape(price(item))}</strong> · ${escape(locationText(item))}</p><p class="muted">${escape(details(item))}</p><a class="button secondary" href="#fiche/${encodeURIComponent(item.id)}" aria-label="Voir la fiche de ${escape(item.title)}">Voir la fiche</a></article>`;
+function listingCard(item, searchId) {
+  return `<article class="card">${image(item)}<p class="pill">${escape(categoryLabels[item.category])}</p><h2>${escape(item.title)}</h2><p><strong>${escape(price(item))}</strong> · ${escape(locationText(item))}</p><p class="muted">${escape(details(item))}</p><a class="button secondary" href="#fiche/${encodeURIComponent(item.id)}${searchId ? "/" + searchId : ""}" aria-label="Voir la fiche de ${escape(item.title)}">Voir la fiche</a></article>`;
 }
 async function search() {
   const scope = screen;
@@ -150,6 +150,7 @@ async function search() {
   const form = main.querySelector('#search');
   const more = main.querySelector('#more');
   let cursor;
+  let searchId;
   let request = 0;
   function showFilters() {
     form.querySelectorAll('[data-filter]').forEach(label => {
@@ -161,11 +162,12 @@ async function search() {
     const latest = ++request;
     const params = Object.fromEntries(searchState);
     const {max, sort, ...filters} = params;
-    const {data} = await api(route('/listings', {...filters, sort:sort === 'default' ? '' : sort, maxPriceMillimes:max ? Math.round(Number(max)*1000) : '', cursor:append ? cursor : ''}));
+    const measuredId = searchId;
+    const {data} = await api(route('/listings', {...filters, searchId:measuredId, sort:sort === 'default' ? '' : sort, maxPriceMillimes:max ? Math.round(Number(max)*1000) : '', cursor:append ? cursor : ''}));
     if (latest !== request || scope !== screen) return;
     cursor = data.nextCursor;
     const results = main.querySelector('#results');
-    const html = data.items.map(listingCard).join('');
+    const html = data.items.map(item => listingCard(item, measuredId)).join('');
     if (append) results.insertAdjacentHTML('beforeend', html);
     else results.innerHTML = html || '<p>Aucune annonce ne correspond aux filtres.</p>';
     const count = results.querySelectorAll('article').length;
@@ -177,6 +179,7 @@ async function search() {
   action(form, async data => {
     [...searchState.keys()].forEach(key => searchState.delete(key));
     for (const [key,value] of data) if (value) searchState.set(key,value);
+    searchId = crypto.randomUUID().replaceAll('-', '');
     await load();
   });
   main.querySelector('#reset').onclick = () => {
@@ -193,9 +196,9 @@ async function search() {
   };
   await load();
 }
-async function publicDetail(id) {
+async function publicDetail(id, searchId) {
   const scope = screen;
-  const {data:item} = await api(`/listings/${encodeURIComponent(id)}`);
+  const {data:item} = await api(route(`/listings/${encodeURIComponent(id)}`,{searchId}));
   if (scope !== screen) return;
   const place = escape(locationText(item));
   const map = item.map;
@@ -430,7 +433,13 @@ async function moderation() {
         <dl class="grid">
           <div><dt>Brouillons soumis sous 7 jours</dt><dd>${escape(conversion(data.deposit.drafts))}</dd></div>
           <div><dt>Dépôts vérifiés sous 24 h</dt><dd>${escape(conversion(data.deposit.sms))}</dd></div>
-        </dl><p class="muted">Les taux incluent les dépôts qui ont atteint leur délai d’observation.</p>`;
+        </dl><p class="muted">Les taux incluent les dépôts qui ont atteint leur délai d’observation.</p>
+        <h3>Recherche et fiches</h3>
+        <dl class="grid">
+          <div><dt>Recherches abouties</dt><dd>${data.search.searches}</dd></div>
+          <div><dt>Sans résultat</dt><dd>${conversion({completed:data.search.withoutResults,eligible:data.search.searches})}</dd></div>
+          <div><dt>Avec une fiche ouverte sous 30 min</dt><dd>${conversion({completed:data.search.withDetail,eligible:data.search.searches})}</dd></div>
+        </dl><p class="muted">Recherches lancées depuis le formulaire web.</p>`;
     } catch (error) {
       if (scope === screen && latest === metricsRequest) metrics.textContent = feedback(error);
     }
@@ -488,7 +497,7 @@ async function navigate() {
   }
   setView('<p role="status">Chargement…</p>',false);
   try {
-    if (page === 'fiche') await publicDetail(role);
+    if (page === 'fiche') await publicDetail(role, id);
     else if (page === 'deposer') {
       if (enrollment) await editDeposit(enrollment.role,enrollment.id);
       else await startDeposit();

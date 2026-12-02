@@ -20,6 +20,11 @@ db.exec(`
     PRIMARY KEY (listing_id, kind)
   );
   CREATE INDEX IF NOT EXISTS deposit_event_cohort ON deposit_events (kind, occurred_at);
+  CREATE TABLE IF NOT EXISTS measured_searches (
+    id TEXT PRIMARY KEY, occurred_at INTEGER NOT NULL,
+    empty INTEGER NOT NULL, opened INTEGER NOT NULL DEFAULT 0
+  );
+  CREATE INDEX IF NOT EXISTS measured_search_period ON measured_searches (occurred_at);
   CREATE TABLE IF NOT EXISTS metadata (key TEXT PRIMARY KEY);
   CREATE TABLE IF NOT EXISTS replays (account TEXT NOT NULL, key TEXT NOT NULL, fingerprint TEXT NOT NULL, result TEXT NOT NULL, PRIMARY KEY(account,key));
 `);
@@ -273,6 +278,11 @@ function moderationMetrics(query) {
     pending: all().filter(listing => listing.status === 'pending').length,
     approved, refused, delaySamples: delays.length,
     deposit: depositMetrics(start,end),
+    search: db.prepare(`
+      SELECT COUNT(*) AS searches, COALESCE(SUM(empty),0) AS withoutResults,
+        COALESCE(SUM(opened),0) AS withDetail
+      FROM measured_searches WHERE occurred_at > ? AND occurred_at <= ?
+    `).get(start,end),
     medianMs: delays.length ? (delays[middle] + delays[Math.floor((delays.length - 1) / 2)]) / 2 : null,
     p90Ms: delays.length ? delays[Math.ceil(delays.length * 0.9) - 1] : null,
   };
@@ -287,10 +297,28 @@ function operation(req, url, body) {
     return result(page(communes.filter(c => c.name.toLocaleLowerCase('fr').includes(q)).map(({id,name,governorate}) => ({id,name,governorate})),query));
   }
   if (method === 'GET' && path[0] === 'listings') {
-    if (path.length === 1) return result(search(query));
+    const searchId = query.get('searchId') ?? '';
+    const measured = /^[a-f0-9]{32}$/.test(searchId);
+    if (path.length === 1) {
+      const results = search(query);
+      if (measured && !query.has('cursor')) {
+        const time = Date.now();
+        db.prepare('DELETE FROM measured_searches WHERE occurred_at <= ?').run(time - 30 * 86400000);
+        db.prepare('INSERT OR IGNORE INTO measured_searches (id, occurred_at, empty) VALUES (?,?,?)')
+          .run(searchId,time,Number(results.items.length === 0));
+      }
+      return result(results);
+    }
     const l = load(path[1]);
     if (l?.status === 'published') {
-      if (path.length === 2) return result(detail(l));
+      if (path.length === 2) {
+        if (measured) {
+          const time = Date.now();
+          db.prepare('UPDATE measured_searches SET opened=1 WHERE id=? AND empty=0 AND opened=0 AND occurred_at BETWEEN ? AND ?')
+            .run(searchId,time - 30 * 60000,time);
+        }
+        return result(detail(l));
+      }
       if (path.length === 3 && path[2] === 'photo') return getPhoto(l.id);
     }
     fail(404,'NOT_FOUND');

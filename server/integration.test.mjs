@@ -59,6 +59,20 @@ test('publication modérée, droits, audit, retrait et stockage durable', async 
   const emptyMetrics = (await call(metricsPath,200,admin)).data;
   assert.equal(emptyMetrics.approved,0);
   assert.equal(emptyMetrics.medianMs,null);
+  const measured = 'a'.repeat(32);
+  const empty = 'b'.repeat(32);
+  const search = await call('/listings?limit=1&searchId=' + measured,200);
+  const listingPath = '/listings/' + search.data.items[0].id;
+  await call('/listings?limit=1&searchId=' + measured,200);
+  await call('/listings?limit=1&searchId=' + measured + '&cursor=' + search.data.nextCursor,200);
+  await call('/listings?minPriceMillimes=9999999999&searchId=' + empty,200);
+  await call('/listings/missing?searchId=' + measured,404);
+  assert.deepEqual((await call(metricsPath,200,admin)).data.search,{ searches:2, withoutResults:1, withDetail:0 });
+  await call(listingPath + '?searchId=' + empty,200);
+  await call(listingPath + '?searchId=' + measured,200);
+  await call(listingPath + '?searchId=' + measured,200);
+  assert.deepEqual((await call(metricsPath,200,admin)).data.search,{ searches:2, withoutResults:1, withDetail:1 });
+
 
   const draft = await call('/me/listings',201,{ ...personal, body:{ category:'agricultural_land' }, key:'draft-1' });
   assert.equal((await call('/me/listings',201,{ ...personal, body:{ category:'agricultural_land' }, key:'draft-1' })).data.id,draft.data.id);
