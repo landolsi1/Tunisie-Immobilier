@@ -1,0 +1,143 @@
+package tn.immobilier;
+
+import android.os.SystemClock;
+import android.view.View;
+import android.view.ViewGroup;
+import android.widget.EditText;
+import android.widget.TextView;
+
+import androidx.test.ext.junit.rules.ActivityScenarioRule;
+import androidx.test.ext.junit.runners.AndroidJUnit4;
+
+import org.hamcrest.Description;
+import org.hamcrest.Matcher;
+import org.hamcrest.TypeSafeMatcher;
+import org.json.JSONObject;
+import org.junit.Rule;
+import org.junit.Test;
+import org.junit.runner.RunWith;
+
+import java.net.HttpURLConnection;
+import java.net.URL;
+import java.nio.charset.StandardCharsets;
+
+import static androidx.test.espresso.Espresso.onView;
+import static androidx.test.espresso.action.ViewActions.click;
+import static androidx.test.espresso.action.ViewActions.closeSoftKeyboard;
+import static androidx.test.espresso.action.ViewActions.replaceText;
+import static androidx.test.espresso.action.ViewActions.scrollTo;
+import static androidx.test.espresso.assertion.ViewAssertions.matches;
+import static androidx.test.espresso.matcher.ViewMatchers.isDisplayed;
+import static androidx.test.espresso.matcher.ViewMatchers.withText;
+import static org.hamcrest.Matchers.startsWith;
+import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertFalse;
+import static org.junit.Assert.assertTrue;
+
+@RunWith(AndroidJUnit4.class)
+public class ListingFlowTest {
+    @Rule public final ActivityScenarioRule<MainActivity> activity = new ActivityScenarioRule<>(MainActivity.class);
+
+    @Test public void listingBecomesVisibleAfterModeration() throws Exception {
+        waitFor(withText(startsWith("Terrain à Tunis")));
+        press("Déposer une annonce");
+        press("Continuer");
+        waitFor(withText("Détails · Terrain"));
+        fill("Titre", "Terrain recette Android");
+        fill("Description", "Dossier fictif de recette");
+        fill("Prix en dinars", "40000");
+        fill("Surface", "250");
+        fill("Usage", "Habitation");
+        press("Enregistrer et continuer");
+        waitFor(withText("Vérification du téléphone"));
+        fill("Téléphone tunisien · 8 chiffres", "00000042");
+        press("Recevoir un code");
+        waitFor(withText("Code SMS"));
+        fill("Code à 6 chiffres", "000000");
+        press("Vérifier");
+        waitFor(withText("Code incorrect. Vérifie la saisie."));
+        fill("Code à 6 chiffres", "123456");
+        press("Vérifier");
+        waitFor(withText("Aperçu de l’annonce"));
+        press("Soumettre à la modération");
+        waitFor(withText("Annonce en modération"));
+
+        Api api = new Api();
+        JSONObject pending = api.call("GET", "/me/listings?status=pending", null, null)
+            .body.getJSONArray("items").getJSONObject(0);
+        assertEquals("Terrain recette Android", pending.getString("title"));
+        assertFalse(api.call("GET", "/listings", null, null).body.toString().contains(pending.getString("id")));
+        approve(pending.getString("id"));
+
+        press("Retour à la recherche");
+        press("Rechercher");
+        Matcher<View> result = withText(startsWith("Terrain recette Android"));
+        waitFor(result);
+        onView(result).perform(click());
+        waitFor(withText("Dossier fictif de recette"));
+        onView(withText("Terrain recette Android")).check(matches(isDisplayed()));
+    }
+
+    private static void press(String label) {
+        onView(withText(label)).perform(scrollTo(), click());
+    }
+
+    private static void fill(String label, String value) {
+        onView(new TypeSafeMatcher<View>() {
+            @Override public void describeTo(Description description) {
+                description.appendText("champ associé à " + label);
+            }
+
+            @Override protected boolean matchesSafely(View view) {
+                if (!(view instanceof EditText) || !(view.getParent() instanceof ViewGroup)) return false;
+                ViewGroup group = (ViewGroup) view.getParent();
+                int index = group.indexOfChild(view);
+                if (index < 1 || !(group.getChildAt(index - 1) instanceof TextView)) return false;
+                TextView caption = (TextView) group.getChildAt(index - 1);
+                return caption.getLabelFor() == view.getId() && label.contentEquals(caption.getText());
+            }
+        }).perform(scrollTo(), replaceText(value), closeSoftKeyboard());
+    }
+
+    private static void waitFor(Matcher<View> view) {
+        long deadline = SystemClock.uptimeMillis() + 10000;
+        RuntimeException last = null;
+        while (SystemClock.uptimeMillis() < deadline) {
+            try {
+                onView(view).check(matches(isDisplayed()));
+                return;
+            } catch (androidx.test.espresso.NoMatchingViewException error) {
+                last = error;
+            }
+            SystemClock.sleep(150);
+        }
+        throw new AssertionError("Vue introuvable : " + view, last);
+    }
+
+    private static void approve(String id) throws Exception {
+        URL resource = new URL("http://10.0.2.2:3000/v1/admin/listings/" + id);
+        HttpURLConnection review = (HttpURLConnection) resource.openConnection();
+        review.setRequestProperty("Authorization", "Bearer dev-admin");
+        String etag;
+        try {
+            assertEquals(200, review.getResponseCode());
+            etag = review.getHeaderField("ETag");
+        } finally {
+            review.disconnect();
+        }
+        HttpURLConnection decision = (HttpURLConnection) new URL(resource.toString() + "/decisions").openConnection();
+        decision.setRequestMethod("POST");
+        decision.setRequestProperty("Authorization", "Bearer dev-admin");
+        decision.setRequestProperty("If-Match", etag);
+        decision.setRequestProperty("Content-Type", "application/json");
+        decision.setDoOutput(true);
+        try {
+            try (java.io.OutputStream body = decision.getOutputStream()) {
+                body.write("{\"decision\":\"approve\"}".getBytes(StandardCharsets.UTF_8));
+            }
+            assertTrue("Approbation administrateur", decision.getResponseCode() == 200);
+        } finally {
+            decision.disconnect();
+        }
+    }
+}
